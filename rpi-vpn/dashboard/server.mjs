@@ -75,7 +75,7 @@ async function bootstrap() {
     reply.header("x-frame-options", "DENY");
     reply.header("referrer-policy", "no-referrer");
     reply.header("content-security-policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws:; img-src 'self' data:; font-src 'self'");
-    if (request.url === "/healthz") return;
+    if (request.url === "/healthz" || request.url === "/favicon.svg") return;
     if (!validBasicAuth(request.headers.authorization, username, dashboardPassword)) {
       reply.header("www-authenticate", 'Basic realm="Raspberry Pi VPN"');
       return reply.code(401).send("Invalid credentials");

@@ -3,7 +3,9 @@
 
 import http.client
 import ipaddress
+import os
 import secrets
+import socket
 import ssl
 import struct
 import sys
@@ -101,8 +103,25 @@ def parse_response(message, transaction_id, expected_host):
     return addresses
 
 
+class DirectHTTPSConnection(http.client.HTTPSConnection):
+    """Uses the ISP path (LAN source + Iran-bypass fwmark) so lookups work
+    while the VPN is down, without touching any routing table."""
+
+    def connect(self):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, 36, 0x495241)  # SO_MARK
+        sock.bind(("192.168.31.82", 0))
+        sock.settimeout(self.timeout)
+        sock.connect((self.host, self.port))
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
 def query(resolver, path, question, transaction_id, host):
-    connection = http.client.HTTPSConnection(
+    connection_class = (
+        DirectHTTPSConnection if os.environ.get("RPI_VPN_DIRECT") == "1"
+        else http.client.HTTPSConnection
+    )
+    connection = connection_class(
         resolver, timeout=4, context=ssl.create_default_context()
     )
     try:

@@ -69,6 +69,13 @@ esac
 
 rm -f /run/rpi-vpn/fallback-message
 old_mode=$(cat "$mode_file" 2>/dev/null || echo ikev2)
+
+# While a requested switch is verified, the watchdog must not fail over to
+# another location (that would report success for a server nobody chose).
+strict_flag=/run/rpi-vpn/strict-selection
+install -d -o root -g root -m 0700 /run/rpi-vpn
+touch "$strict_flag"
+trap 'rm -f "$strict_flag"' EXIT INT TERM
 cache_endpoint "$new_mode"
 
 # Direct is the emergency fail-open mode. Once requested, never roll it back

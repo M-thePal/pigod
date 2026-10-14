@@ -1,19 +1,45 @@
 #!/bin/sh
+# Raspberry Pi VPN supervisor.
+#
+# Health: every 5 s the tunnel's receive counter is read (free). Only when no
+# bytes arrived since the previous tick is an active probe run, and two failed
+# probes in a row mean the tunnel is dead (~15 s detection).
+#
+# IKEv2 recovery: the household is moved to temporary Direct immediately, the
+# selected server and then /etc/rpi-vpn/fallback-locations are verified in an
+# isolated namespace (rpi-vpn-failover-search.service), and the first endpoint
+# that really carries traffic is connected. If nothing works, the search is
+# repeated every 3 minutes. The desired mode in /etc/rpi-vpn/mode is never
+# changed by the watchdog; Direct is only ever temporary.
+#
+# A dashboard/CLI switch (rpi-vpn-mode) creates $runtime/strict-selection: then
+# only the requested server is tried and rpi-vpn-mode decides about rollback.
 set -u
 
 runtime=/run/rpi-vpn
 state_file=$runtime/state
 active_file=$runtime/active-mode
+fallback_message=$runtime/fallback-message
+strict_flag=$runtime/strict-selection
 mode_file=/etc/rpi-vpn/mode
 profiles=/etc/rpi-vpn/profiles
+fallback_locations=/etc/rpi-vpn/fallback-locations
 direct_resolver=/var/lib/rpi-vpn/resolv.direct
 ike_endpoint_pool=/var/lib/rpi-vpn/ikev2-endpoints
 ike_endpoint_cursor=$runtime/ikev2-endpoint-cursor
 ike_last_good=/var/lib/rpi-vpn/ikev2-last-good
+libexec=/usr/local/libexec/rpi-vpn
+
+tick=5                  # health check interval (s)
+probe_failures_limit=2  # consecutive failed active probes before reconnect
+retry_interval=180      # failover search interval while on temporary Direct (s)
+max_live_endpoints=3    # endpoints tried per live IKEv2 connect
+
 health_failures=0
 reconnect_delay=10
 reconnect_attempts=0
 endpoint_refresh_ticks=0
+last_rx=
 current_mode=none
 
 umask 077
@@ -45,21 +71,30 @@ set_state() {
     systemd-notify --status="mode=$current_mode state=$new_state reason=$reason" 2>/dev/null || true
 }
 
+set_active() {
+    printf '%s\n' "$1" >"$active_file"
+}
+
+set_message() {
+    printf '%s\n' "$1" >"$fallback_message.new"
+    mv "$fallback_message.new" "$fallback_message"
+}
+
 record_diagnostics() {
-    [ -x /usr/local/libexec/rpi-vpn/diagnostics ] &&
-        /usr/local/libexec/rpi-vpn/diagnostics "$1" >/dev/null 2>&1 || true
+    [ -x "$libexec/diagnostics" ] &&
+        "$libexec/diagnostics" "$1" >/dev/null 2>&1 || true
 }
 
 gateway() {
-    /usr/local/libexec/rpi-vpn/config-gateway-nat "$@"
+    "$libexec/config-gateway-nat" "$@"
 }
 
 restore_direct_dns() {
-    /usr/local/libexec/rpi-vpn/config-runtime-dns direct >/dev/null 2>&1 || true
+    "$libexec/config-runtime-dns" direct >/dev/null 2>&1 || true
 }
 
 use_vpn_dns() {
-    /usr/local/libexec/rpi-vpn/config-runtime-dns vpn >/dev/null 2>&1
+    "$libexec/config-runtime-dns" vpn >/dev/null 2>&1
 }
 
 selected_host() {
@@ -72,14 +107,8 @@ selected_host() {
     esac
 }
 
-resolve_endpoint() {
-    # Forwarding remains fail-closed while the Pi itself gets a temporary
-    # direct route solely to resolve the selected VPN endpoint.
-    ip -4 route replace default via 192.168.31.1 dev eth0 src 192.168.31.82 table 220
-    endpoint=$(/usr/local/libexec/rpi-vpn/resolve-doh-a "$1" 2>/dev/null | head -n1 || true)
-    ip -4 route del default via 192.168.31.1 dev eth0 table 220 2>/dev/null || true
-    ip -4 route add unreachable default metric 32767 table 220 2>/dev/null || true
-    printf '%s\n' "$endpoint"
+resolve_direct() {
+    RPI_VPN_DIRECT=1 "$libexec/resolve-doh-a" "$1" 2>/dev/null
 }
 
 configured_ike_endpoint() {
@@ -87,22 +116,9 @@ configured_ike_endpoint() {
         /etc/swanctl/conf.d/20-surfshark-ikev2.conf
 }
 
-lookup_public_endpoints() {
-    /usr/local/libexec/rpi-vpn/resolve-doh-a "$1" 2>/dev/null
-}
-
 refresh_ike_endpoint_pool() {
     host=$(selected_host ikev2)
-    temporary_direct=0
-    if ! sa_is_up; then
-        ip -4 route replace default via 192.168.31.1 dev eth0 src 192.168.31.82 table 220
-        temporary_direct=1
-    fi
-    discovered=$(lookup_public_endpoints "$host" || true)
-    if [ "$temporary_direct" -eq 1 ]; then
-        ip -4 route del default via 192.168.31.1 dev eth0 table 220 2>/dev/null || true
-        ip -4 route add unreachable default metric 32767 table 220 2>/dev/null || true
-    fi
+    discovered=$(resolve_direct "$host" || true)
     [ -n "$discovered" ] || return 0
     last_good=
     if [ -s "$ike_last_good" ] && [ "$(head -n1 "$ike_last_good")" = "$host" ]; then
@@ -113,35 +129,26 @@ refresh_ike_endpoint_pool() {
         printf '%s\n' "$host"
         printf '%s\n' "$last_good" "$discovered" | awk 'NF && !seen[$1]++ { print $1 }'
     } >"$ike_endpoint_pool.new"
-    chmod 0600 "$ike_endpoint_pool.new"
     mv "$ike_endpoint_pool.new" "$ike_endpoint_pool"
-    printf '0\n' >"$ike_endpoint_cursor.new"
-    chmod 0600 "$ike_endpoint_cursor.new"
-    mv "$ike_endpoint_cursor.new" "$ike_endpoint_cursor"
+    printf '0\n' >"$ike_endpoint_cursor"
 }
 
-next_ike_endpoint() {
+# Endpoints of the selected IKEv2 host that answer IKE, last-known-good first.
+ike_candidates() {
     host=$(selected_host ikev2)
-    configured=$(configured_ike_endpoint)
     if [ ! -s "$ike_endpoint_pool" ] || [ "$(head -n1 "$ike_endpoint_pool")" != "$host" ]; then
+        configured=$(configured_ike_endpoint)
         case "$configured" in
             ''|*[!0-9.]*) return 1 ;;
             *) printf '%s\n%s\n' "$host" "$configured" >"$ike_endpoint_pool" ;;
         esac
-        chmod 0600 "$ike_endpoint_pool"
     fi
-
-    count=$(tail -n +2 "$ike_endpoint_pool" | awk 'NF && !seen[$1]++ { count++ } END { print count + 0 }')
-    [ "$count" -gt 0 ] || return 1
-    cursor=$(cat "$ike_endpoint_cursor" 2>/dev/null || echo 0)
-    case "$cursor" in ''|*[!0-9]*) cursor=0 ;; esac
-    index=$((cursor % count + 1))
-    endpoint=$(tail -n +2 "$ike_endpoint_pool" | awk 'NF && !seen[$1]++ { print $1 }' | sed -n "${index}p")
-    [ -n "$endpoint" ] || return 1
-    printf '%s\n' "$((cursor + 1))" >"$ike_endpoint_cursor.new"
-    chmod 0600 "$ike_endpoint_cursor.new"
-    mv "$ike_endpoint_cursor.new" "$ike_endpoint_cursor"
-    printf '%s\n' "$endpoint"
+    pool=$(tail -n +2 "$ike_endpoint_pool" | awk 'NF && !seen[$1]++ { print $1 }' | tr '\n' ' ')
+    # shellcheck disable=SC2086 # one argument per IP is intended
+    answered=$("$libexec/ike-probe" $pool 2>"$runtime/ike-probe.err")
+    # shellcheck disable=SC2086
+    logger -t rpi-vpn-watchdog "mode=ikev2 endpoints=$(echo $pool | wc -w) answering-ike=$(echo $answered | wc -w)"
+    printf '%s\n' "$answered" | awk 'NF' | head -n "$max_live_endpoints"
 }
 
 set_ike_endpoint() {
@@ -153,18 +160,14 @@ set_ike_endpoint() {
     mv "$tmp" "$config"
 }
 
+# Active probe through the tunnel source/interface: HTTPS first (what users
+# need), ICMP only as a fallback because some paths drop ping.
 vpn_probe() {
-    interface=$1
-    ping_ok=0
-    for target in 1.1.1.1 8.8.8.8 9.9.9.9; do
-        if ping -4 -I "$interface" -c 1 -W 3 "$target" >/dev/null 2>&1; then
-            ping_ok=1
-            break
-        fi
-    done
-    [ "$ping_ok" -eq 1 ] || return 1
-    curl -4fsS --interface "$interface" --connect-timeout 4 --max-time 8 \
-        -o /dev/null https://connectivitycheck.gstatic.com/generate_204
+    source=$1
+    curl -4fsS --interface "$source" --connect-timeout 3 --max-time 5 \
+        -o /dev/null https://connectivitycheck.gstatic.com/generate_204 2>/dev/null && return 0
+    ping -4 -I "$source" -c 1 -W 2 1.1.1.1 >/dev/null 2>&1 ||
+        ping -4 -I "$source" -c 1 -W 2 8.8.8.8 >/dev/null 2>&1
 }
 
 sa_is_up() {
@@ -178,41 +181,68 @@ ike_vip() {
         awk '{ for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit } }'
 }
 
+# Bytes received through the tunnel; used to skip active probes while traffic flows.
+rx_counter() {
+    case "$current_mode" in
+        ikev2)
+            swanctl --list-sas --ike surfshark-ikev2 --raw 2>/dev/null |
+                grep -o 'bytes-in=[0-9]*' | head -n1 | cut -d= -f2
+            ;;
+        wireguard) cat /sys/class/net/wg0/statistics/rx_bytes 2>/dev/null ;;
+        openvpn-tcp) cat /sys/class/net/tun0/statistics/rx_bytes 2>/dev/null ;;
+    esac
+}
+
 cleanup_protocols() {
     # Keep the endpoint route until each tunnel has been terminated.
     # Otherwise strongSwan cannot send its DELETE and teardown reports
     # "No route to host".
-    swanctl --terminate --ike surfshark-ikev2 --timeout 10s >/dev/null 2>&1 || true
+    swanctl --terminate --ike surfshark-ikev2 --force --timeout 3s >/dev/null 2>&1 || true
     systemctl stop rpi-vpn-openvpn.service >/dev/null 2>&1 || true
     wg-quick down wg0 >/dev/null 2>&1 || true
     gateway down >/dev/null 2>&1 || true
     restore_direct_dns
 }
 
+terminate_ike() {
+    swanctl --terminate --ike surfshark-ikev2 --force --timeout 3s >/dev/null 2>&1 || true
+    gateway down >/dev/null 2>&1 || true
+}
+
 connect_ikev2() {
     [ "$reconnect_attempts" -eq 0 ] && refresh_ike_endpoint_pool || true
-    endpoint=$(next_ike_endpoint) || return 1
-    [ -n "$endpoint" ] || return 1
-    set_ike_endpoint "$endpoint"
-    logger -t rpi-vpn-watchdog "mode=ikev2 endpoint=$endpoint action=connect-attempt"
-    gateway endpoint "$endpoint"
-    swanctl --load-all >/dev/null 2>&1
-    swanctl --initiate --child surfshark-ipv4 --timeout 15s >"$runtime/last-initiate.log" 2>&1
-    sa_is_up || return 1
-    vip=$(ike_vip)
-    [ -n "$vip" ] || return 1
-    printf '%s\n%s\n' "$(selected_host ikev2)" "$endpoint" >"$ike_last_good.new"
-    chmod 0600 "$ike_last_good.new"
-    mv "$ike_last_good.new" "$ike_last_good"
-    gateway up ikev2 "$vip"
-    use_vpn_dns
-    refresh_ike_endpoint_pool || true
+    candidates=$(ike_candidates) || return 1
+    if [ -z "$candidates" ]; then
+        logger -t rpi-vpn-watchdog "mode=ikev2 host=$(selected_host ikev2) action=no-endpoint-answers-ike"
+        return 1
+    fi
+    for endpoint in $candidates; do
+        notify_watchdog
+        set_ike_endpoint "$endpoint"
+        logger -t rpi-vpn-watchdog "mode=ikev2 endpoint=$endpoint action=connect-attempt"
+        gateway endpoint "$endpoint"
+        swanctl --load-all >/dev/null 2>&1
+        swanctl --initiate --child surfshark-ipv4 --timeout 15s >"$runtime/last-initiate.log" 2>&1
+        if sa_is_up && vip=$(ike_vip) && [ -n "$vip" ]; then
+            # An SA alone proves nothing under DPI: require real data first.
+            if vpn_probe "$vip" || { sleep 1; vpn_probe "$vip"; }; then
+                printf '%s\n%s\n' "$(selected_host ikev2)" "$endpoint" >"$ike_last_good.new"
+                mv "$ike_last_good.new" "$ike_last_good"
+                gateway up ikev2 "$vip"
+                use_vpn_dns
+                return 0
+            fi
+            logger -t rpi-vpn-watchdog "mode=ikev2 endpoint=$endpoint action=sa-up-but-no-data"
+        fi
+        terminate_ike
+    done
+    return 1
 }
 
 connect_wireguard() {
     host=$(selected_host wireguard)
     endpoint=$(cat "$profiles/wireguard/endpoint-ip" 2>/dev/null || true)
-    [ -n "$endpoint" ] || endpoint=$(resolve_endpoint "$host")
+    [ -n "$endpoint" ] || endpoint=$(resolve_direct "$host" | head -n1)
     [ -n "$endpoint" ] || return 1
     gateway endpoint "$endpoint"
     ip -4 route replace default via 192.168.31.1 dev eth0 src 192.168.31.82 table 220
@@ -230,7 +260,7 @@ connect_wireguard() {
 connect_openvpn() {
     host=$(selected_host openvpn-tcp)
     endpoint=$(cat "$profiles/openvpn/endpoint-ip" 2>/dev/null || true)
-    [ -n "$endpoint" ] || endpoint=$(resolve_endpoint "$host")
+    [ -n "$endpoint" ] || endpoint=$(resolve_direct "$host" | head -n1)
     [ -n "$endpoint" ] || return 1
     gateway endpoint "$endpoint"
     ip -4 route replace default via 192.168.31.1 dev eth0 src 192.168.31.82 table 220
@@ -277,11 +307,15 @@ connect_mode() {
     esac
 }
 
-mode_health() {
+direct_health() {
+    [ "$(cat /sys/class/net/eth0/carrier 2>/dev/null || echo 0)" = 1 ] &&
+        ip -4 route show table main default | grep -q '^default via 192\.168\.31\.1 dev eth0'
+}
+
+active_probe() {
     case "$current_mode" in
         ikev2)
-            sa_is_up && source=$(ike_vip) && [ -n "$source" ] &&
-                vpn_probe "$source"
+            sa_is_up && source=$(ike_vip) && [ -n "$source" ] && vpn_probe "$source"
             ;;
         wireguard)
             ip link show wg0 >/dev/null 2>&1 &&
@@ -290,24 +324,95 @@ mode_health() {
             ;;
         openvpn-tcp)
             systemctl is-active --quiet rpi-vpn-openvpn.service &&
-                ip link show tun0 >/dev/null 2>&1 &&
-                vpn_probe tun0
-            ;;
-        direct)
-            [ "$(cat /sys/class/net/eth0/carrier 2>/dev/null || echo 0)" = 1 ] &&
-                ip -4 route show table main default | grep -q '^default via 192\.168\.31\.1 dev eth0'
+                ip link show tun0 >/dev/null 2>&1 && vpn_probe tun0
             ;;
         *) return 1 ;;
-    esac && { [ "$current_mode" = direct ] || timeout 5 getent ahostsv4 example.com >/dev/null 2>&1; }
+    esac
+}
+
+# Cheap when traffic flows: only probe actively if nothing was received.
+mode_health() {
+    [ "$current_mode" = direct ] && { direct_health; return; }
+    rx=$(rx_counter)
+    if [ -n "$rx" ] && [ -n "$last_rx" ] && [ "$rx" -gt "$last_rx" ] 2>/dev/null; then
+        last_rx=$rx
+        [ "$current_mode" != ikev2 ] || sa_is_up
+        return
+    fi
+    last_rx=$rx
+    active_probe
+}
+
+# Runs the isolated failover search; returns 0 when a working endpoint was selected.
+failover_search() {
+    host=$(selected_host ikev2)
+    {
+        printf '%s\n' "$host"
+        grep -Ev '^[[:space:]]*(#|$)' "$fallback_locations" 2>/dev/null
+    } | awk '!seen[$1]++' >"$runtime/search-hosts"
+    logger -t rpi-vpn-watchdog "mode=ikev2 action=failover-search first=$host"
+    systemctl start --no-block rpi-vpn-failover-search.service || return 1
+    sleep 1
+    while systemctl is-active --quiet rpi-vpn-failover-search.service ||
+        [ "$(systemctl show -p ActiveState --value rpi-vpn-failover-search.service)" = activating ]; do
+        notify_watchdog
+        sleep 3
+    done
+    [ -s "$runtime/search-result" ]
+}
+
+# Temporary Direct for the household while IKEv2 is unavailable.
+enter_temporary_direct() {
+    cleanup_protocols
+    if connect_direct; then
+        set_active direct
+        set_message "VPN unavailable; temporarily using Direct and searching for a working Surfshark server."
+        set_state connected temporary-direct
+        logger -t rpi-vpn-watchdog 'mode=ikev2 action=temporary-direct'
+    else
+        set_state degraded temporary-direct-failed
+    fi
 }
 
 cleanup() {
     trap - EXIT INT TERM
     set_state stopping service-stop
+    systemctl stop --no-block rpi-vpn-failover-search.service >/dev/null 2>&1 || true
     cleanup_protocols
     rm -f "$active_file"
     set_state stopped service-stopped
     exit 0
+}
+
+# Keep monitoring a connected tunnel; returns when it is considered dead.
+monitor_connection() {
+    health_failures=0
+    last_rx=$(rx_counter)
+    while :; do
+        sleep_monitored "$tick"
+        if mode_health; then
+            health_failures=0
+            set_state connected health-ok
+            if [ "$current_mode" = ikev2 ]; then
+                endpoint_refresh_ticks=$((endpoint_refresh_ticks + 1))
+                if [ "$endpoint_refresh_ticks" -ge 120 ]; then
+                    refresh_ike_endpoint_pool || true
+                    endpoint_refresh_ticks=0
+                fi
+            fi
+            continue
+        fi
+        health_failures=$((health_failures + 1))
+        set_state degraded "health-failure-$health_failures-of-$probe_failures_limit"
+        [ "$health_failures" -ge "$probe_failures_limit" ] && return
+        last_rx=
+    done
+}
+
+# Honoured for 5 minutes at most, so a crashed rpi-vpn-mode cannot disable failover.
+strict_selection() {
+    [ -e "$strict_flag" ] &&
+        [ $(( $(date +%s) - $(stat -c %Y "$strict_flag" 2>/dev/null || echo 0) )) -lt 300 ]
 }
 
 trap cleanup EXIT INT TERM
@@ -323,7 +428,8 @@ fi
 
 current_mode=$(cat "$mode_file" 2>/dev/null || echo ikev2)
 case "$current_mode" in ikev2|wireguard|openvpn-tcp|direct) ;; *) current_mode=ikev2 ;; esac
-printf '%s\n' "$current_mode" >"$active_file"
+set_active "$current_mode"
+rm -f "$fallback_message"
 systemd-notify --ready --status="mode=$current_mode state=starting" 2>/dev/null || true
 set_state starting service-start
 
@@ -340,70 +446,74 @@ while :; do
     set_state connecting attempting-connection
     cleanup_protocols
     if connect_mode; then
-        health_failures=0
+        set_active "$current_mode"
+        rm -f "$fallback_message"
         reconnect_attempts=0
         reconnect_delay=10
         set_state connected health-ok
-        while :; do
-            if mode_health; then
-                health_failures=0
-                set_state connected health-ok
-                if [ "$current_mode" = ikev2 ]; then
-                    endpoint_refresh_ticks=$((endpoint_refresh_ticks + 1))
-                    if [ "$endpoint_refresh_ticks" -ge 10 ]; then
-                        refresh_ike_endpoint_pool || true
-                        endpoint_refresh_ticks=0
-                    fi
-                fi
-                sleep_monitored 30
-                continue
-            fi
-            health_failures=$((health_failures + 1))
-            set_state degraded "health-failure-$health_failures-of-3"
-            [ "$health_failures" -ge 3 ] && break
-            sleep_monitored 10
-        done
+        monitor_connection
         record_diagnostics health-failure
     else
-        set_state reconnect-failed "connect-failed-backoff-${reconnect_delay}s"
+        set_state reconnect-failed "connect-failed"
         record_diagnostics connect-failed
     fi
 
-    if [ "$current_mode" != direct ]; then
-        reconnect_attempts=$((reconnect_attempts + 1))
-        attempt_limit=5
-        if [ "$current_mode" = ikev2 ] && [ -s "$ike_endpoint_pool" ]; then
-            attempt_limit=$(tail -n +2 "$ike_endpoint_pool" | awk 'NF && !seen[$1]++ { count++ } END { print count + 0 }')
-            [ "$attempt_limit" -gt 0 ] || attempt_limit=5
-            [ "$attempt_limit" -le 12 ] || attempt_limit=12
-        fi
-        if [ "$reconnect_attempts" -ge "$attempt_limit" ]; then
-            cleanup_protocols
-            printf 'VPN connection failed after %s attempts; automatically switched to Direct mode.\n' "$attempt_limit" >"$runtime/fallback-message.new"
-            chmod 0600 "$runtime/fallback-message.new"
-            mv "$runtime/fallback-message.new" "$runtime/fallback-message"
-            printf '%s\n' direct >"$mode_file.new"
-            chmod 0600 "$mode_file.new"
-            mv "$mode_file.new" "$mode_file"
-            current_mode=direct
-            printf '%s\n' direct >"$active_file"
-            logger -t rpi-vpn-watchdog 'mode=direct state=connected reason=vpn-fallback-after-5-attempts'
-            if connect_direct; then
-                set_state connected vpn-fallback-after-5-attempts
-            else
-                set_state degraded vpn-fallback-direct-failed
-            fi
-            reconnect_attempts=0
-            continue
-        fi
+    [ "$current_mode" = direct ] && { sleep_monitored 5; continue; }
+    reconnect_attempts=$((reconnect_attempts + 1))
+
+    # A requested switch: only the chosen server; rpi-vpn-mode handles rollback.
+    if strict_selection; then
+        cleanup_protocols
+        sleep_monitored 2
+        continue
     fi
 
-    cleanup_protocols
     if [ "$current_mode" = ikev2 ]; then
-        sleep_monitored 2
-    else
-        sleep_monitored "$reconnect_delay"
-        reconnect_delay=$((reconnect_delay * 2))
-        [ "$reconnect_delay" -gt 30 ] && reconnect_delay=30
+        # Household gets Direct at once; candidates are verified in isolation.
+        preferred_host=$(selected_host ikev2)
+        enter_temporary_direct
+        while :; do
+            if failover_search; then
+                read -r found_host found_ip <"$runtime/search-result"
+                logger -t rpi-vpn-watchdog "mode=ikev2 action=failover-connect host=$found_host endpoint=$found_ip"
+                reconnect_attempts=0
+                set_state connecting failover-found
+                cleanup_protocols
+                if connect_ikev2; then
+                    set_active ikev2
+                    if [ "$found_host" != "$preferred_host" ]; then
+                        set_message "Automatic failover: $preferred_host stopped working; connected to $found_host."
+                    else
+                        rm -f "$fallback_message"
+                    fi
+                    reconnect_attempts=0
+                    set_state connected failover-ok
+                    monitor_connection
+                    record_diagnostics health-failure
+                    enter_temporary_direct
+                    continue
+                fi
+                enter_temporary_direct
+            fi
+            # Nothing works: stay on Direct, keep it healthy, retry later.
+            waited=0
+            while [ "$waited" -lt "$retry_interval" ]; do
+                direct_health || { connect_direct >/dev/null 2>&1 || true; }
+                sleep_monitored 15
+                waited=$((waited + 15))
+            done
+        done
     fi
+
+    # WireGuard / OpenVPN: brief temporary Direct between live retries.
+    if [ "$reconnect_attempts" -ge 3 ]; then
+        enter_temporary_direct
+        set_message "VPN unavailable; temporarily using Direct and retrying $current_mode every 3 minutes."
+        sleep_monitored "$retry_interval"
+        continue
+    fi
+    cleanup_protocols
+    sleep_monitored "$reconnect_delay"
+    reconnect_delay=$((reconnect_delay * 2))
+    [ "$reconnect_delay" -gt 30 ] && reconnect_delay=30
 done

@@ -1,0 +1,10 @@
+[Unit]
+Description=Find a Surfshark IKEv2 endpoint that carries traffic (isolated tests)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/rpi-vpn/find-working-endpoint
+TimeoutStartSec=300
+Nice=5
+StandardOutput=null
+StandardError=journal

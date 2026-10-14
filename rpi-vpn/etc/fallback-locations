@@ -1,0 +1,16 @@
+# IKEv2 failover order used when the selected server stops carrying traffic.
+# One Surfshark hostname per line; the selected server is always tried first.
+# Seeded from the 2026-10-14 scan (locations that passed a full tunnel test).
+cz-prg.prod.surfshark.com
+uk-lon.prod.surfshark.com
+ro-buc.prod.surfshark.com
+pl-gdn.prod.surfshark.com
+it-mil.prod.surfshark.com
+be-anr.prod.surfshark.com
+al-tia.prod.surfshark.com
+mk-skp.prod.surfshark.com
+mt-mla.prod.surfshark.com
+ba-sjj.prod.surfshark.com
+de-ber.prod.surfshark.com
+us-clt.prod.surfshark.com
+sg-sng.prod.surfshark.com

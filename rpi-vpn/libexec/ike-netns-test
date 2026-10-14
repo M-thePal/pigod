@@ -1,0 +1,107 @@
+#!/bin/sh
+# Verifies one Surfshark IKEv2 endpoint end-to-end (IKE, EAP, ESP and a real
+# HTTPS download) with a private strongSwan inside an isolated network and
+# mount namespace, so the live tunnel, routes and DNS are never touched.
+#
+# The live gateway only gets, for the duration of the test: a veth pair, one
+# ip rule (pref 60) for the veth /30, a separate nft table for marking/NAT and
+# two tagged accept rules in the gateway forward chain. All are removed on exit.
+#
+# Usage: ike-netns-test ENDPOINT-IP HOSTNAME
+# Prints exactly one line: WORKS|BLOCKED_DATA|IKE_FAILED <hostname> <ip> <KB/s|->
+set -u
+ip=$1
+host=$2
+ns=rpivpnprobe
+work=/dev/shm/rpi-vpn-probe   # outside /run: the probe namespace mounts its own /run
+tag=rpi-vpn-probe
+
+case "$ip" in ''|*[!0-9.]*) echo "usage: $0 IP HOSTNAME" >&2; exit 2 ;; esac
+echo "$host" | grep -Eq '^[a-z0-9-]+\.prod\.surfshark\.com$' || { echo "invalid hostname" >&2; exit 2; }
+
+exec 9>/run/rpi-vpn-probe.lock
+flock -w 120 9 || { echo "probe lock busy" >&2; exit 1; }
+
+cleanup() {
+    ip netns pids "$ns" 2>/dev/null | xargs -r kill 2>/dev/null
+    sleep 0.5
+    ip netns del "$ns" 2>/dev/null
+    ip link del rvprobe0 2>/dev/null
+    while ip rule del pref 60 2>/dev/null; do :; done
+    nft delete table inet rpi_vpn_probe 2>/dev/null
+    for h in $(nft -a list chain inet rpi_vpn_gateway forward 2>/dev/null | awk -v t="\"$tag\"" '$0 ~ t {print $NF}'); do
+        nft delete rule inet rpi_vpn_gateway forward handle "$h"
+    done
+    rm -rf "$work" "/etc/netns/$ns"
+}
+trap cleanup EXIT INT TERM
+cleanup
+
+ip netns add "$ns"
+ip link add rvprobe0 type veth peer name rvprobe1
+ip link set rvprobe1 netns "$ns"
+ip address add 10.199.0.1/30 dev rvprobe0
+ip link set rvprobe0 up
+ip -n "$ns" address add 10.199.0.2/30 dev rvprobe1
+ip -n "$ns" link set rvprobe1 up
+ip -n "$ns" link set lo up
+ip -n "$ns" route add default via 10.199.0.1
+ip rule add pref 60 to 10.199.0.0/30 lookup main
+
+nft -f - <<EOF
+table inet rpi_vpn_probe {
+    chain pre {
+        type filter hook prerouting priority mangle - 5; policy accept;
+        iifname "rvprobe0" meta mark set 0x495241
+    }
+    chain post {
+        type nat hook postrouting priority srcnat - 5; policy accept;
+        oifname "eth0" ip saddr 10.199.0.0/30 masquerade random
+    }
+}
+EOF
+nft insert rule inet rpi_vpn_gateway forward iifname rvprobe0 oifname eth0 accept comment "\"$tag\""
+nft insert rule inet rpi_vpn_gateway forward iifname eth0 oifname rvprobe0 ct state established,related accept comment "\"$tag\""
+
+mkdir -p "$work/swanctl/conf.d" "$work/swanctl/x509ca" "/etc/netns/$ns"
+chmod 700 "$work"
+printf 'nameserver 162.252.172.57\nnameserver 149.154.159.92\n' >"/etc/netns/$ns/resolv.conf"
+cp /etc/swanctl/x509ca/surfshark_ikev2.crt "$work/swanctl/x509ca/"
+sed -E -e "s/^( *local_addrs *= *).*/\1 10.199.0.2/" \
+       -e "s/^( *remote_addrs *= *).*/\1 $ip/" \
+       -e "s/^( *id *= *).*prod\.surfshark\.com/\1 $host/" \
+       /etc/swanctl/conf.d/20-surfshark-ikev2.conf >"$work/swanctl/conf.d/20.conf"
+cp /etc/swanctl/conf.d/90-surfshark-secrets.conf "$work/swanctl/conf.d/90.conf"
+printf 'include conf.d/*.conf\n' >"$work/swanctl/swanctl.conf"
+cat >"$work/strongswan.conf" <<EOF
+charon-systemd {
+    load_modular = yes
+    plugins {
+        include /etc/strongswan.d/charon/*.conf
+        error-notify { load = no }
+        lookip { load = no }
+        resolve { load = no }
+    }
+}
+EOF
+
+# Private /run keeps the probe charon's vici/plugin sockets away from the live daemon.
+ip netns exec "$ns" unshare --mount --propagation private sh -s "$work" "$host" "$ip" <<'INNER'
+work=$1; host=$2; ip=$3
+mount -t tmpfs none /run
+STRONGSWAN_CONF=$work/strongswan.conf /usr/sbin/charon-systemd >/dev/null 2>&1 &
+for i in $(seq 1 20); do [ -S /run/charon.vici ] && break; sleep 0.25; done
+SWANCTL_DIR=$work/swanctl swanctl --load-all --noprompt >/dev/null 2>&1
+if swanctl --initiate --child surfshark-ipv4 --timeout 15 >/dev/null 2>&1; then
+    r=$(curl -s --connect-timeout 5 -m 10 -o /dev/null -w '%{http_code} %{size_download} %{speed_download}' \
+        'https://speed.cloudflare.com/__down?bytes=500000')
+    set -- $r
+    if [ "${1:-0}" = 200 ] && [ "${2:-0}" = 500000 ]; then
+        printf 'WORKS %s %s %s\n' "$host" "$ip" "$(( ${3%.*} / 1024 ))"
+    else
+        printf 'BLOCKED_DATA %s %s -\n' "$host" "$ip"
+    fi
+else
+    printf 'IKE_FAILED %s %s -\n' "$host" "$ip"
+fi
+INNER

@@ -1,0 +1,91 @@
+#!/usr/bin/python3
+"""Fast IKEv2 reachability filter.
+
+Sends a minimal IKE_SA_INIT to UDP/500 of every given IPv4 address in
+parallel over the direct ISP path (LAN source + Iran-bypass fwmark, so the
+active tunnel is never used or disturbed) and prints, in input order, the
+addresses that answered. DPI-blackholed endpoints are dropped in ~2 s
+instead of costing a full 15 s strongSwan initiation each.
+
+Usage: ike-probe IP [IP ...]
+"""
+import os
+import socket
+import struct
+import sys
+import threading
+
+SOURCE = "192.168.31.82"
+DIRECT_MARK = 0x495241
+SO_MARK = 36
+TIMEOUT = 2.0
+TRIES = 2
+
+
+def sa_init_packet(spi):
+    def transform(ttype, tid, attrs=b"", last=False):
+        body = struct.pack("!BBH", ttype, 0, tid) + attrs
+        return struct.pack("!BBH", 0 if last else 3, 0, 4 + len(body)) + body
+
+    transforms = (
+        transform(1, 12, struct.pack("!HH", 0x800E, 256))  # AES-CBC-256
+        + transform(2, 12)                                # PRF HMAC-SHA2-256
+        + transform(3, 12)                                # HMAC-SHA2-256-128
+        + transform(4, 31, last=True)                     # Curve25519
+    )
+    proposal_body = struct.pack("!BBBB", 1, 1, 0, 4) + transforms
+    proposal = struct.pack("!BBH", 0, 0, 4 + len(proposal_body)) + proposal_body
+    sa = struct.pack("!BBH", 34, 0, 4 + len(proposal)) + proposal
+    ke_body = struct.pack("!HH", 31, 0) + os.urandom(32)
+    ke = struct.pack("!BBH", 40, 0, 4 + len(ke_body)) + ke_body
+    nonce = struct.pack("!BBH", 0, 0, 36) + os.urandom(32)
+    payloads = sa + ke + nonce
+    header = spi + bytes(8) + struct.pack("!BBBBII", 33, 0x20, 34, 0x08, 0, 28 + len(payloads))
+    return header + payloads
+
+
+def answers(address, results, index):
+    spi = os.urandom(8)
+    packet = sa_init_packet(spi)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, SO_MARK, DIRECT_MARK)
+        sock.bind((SOURCE, 0))
+        sock.settimeout(TIMEOUT)
+        for _ in range(TRIES):
+            sock.sendto(packet, (address, 500))
+            try:
+                data, _ = sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            if len(data) >= 28 and data[:8] == spi:
+                results[index] = True
+                return
+    except OSError:
+        pass
+    finally:
+        sock.close()
+
+
+def main():
+    addresses = []
+    for value in sys.argv[1:]:
+        try:
+            socket.inet_aton(value)
+        except OSError:
+            continue
+        if value.count(".") == 3 and value not in addresses:
+            addresses.append(value)
+    results = [False] * len(addresses)
+    threads = [threading.Thread(target=answers, args=(a, results, i)) for i, a in enumerate(addresses)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    for address, ok in zip(addresses, results):
+        if ok:
+            print(address)
+
+
+if __name__ == "__main__":
+    main()

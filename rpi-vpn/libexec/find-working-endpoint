@@ -1,0 +1,60 @@
+#!/bin/sh
+# Finds the first Surfshark IKEv2 endpoint that really carries traffic, in the
+# order given by /run/rpi-vpn/search-hosts (one hostname per line), and makes
+# it the selected server. Runs as rpi-vpn-failover-search.service so the
+# namespace work is outside the watchdog's sandbox.
+#
+# Per host: last-known-good IP first, then DoH answers; a 2 s IKE_SA_INIT
+# filter drops blackholed IPs; up to 3 survivors get a full isolated tunnel
+# test. Writes "HOST IP" to /run/rpi-vpn/search-result on success.
+set -u
+runtime=/run/rpi-vpn
+hosts_file=$runtime/search-hosts
+result=$runtime/search-result
+last_good=/var/lib/rpi-vpn/ikev2-last-good
+libexec=/usr/local/libexec/rpi-vpn
+budget=240
+export RPI_VPN_DIRECT=1
+
+rm -f "$result"
+[ -s "$hosts_file" ] || { echo 'no hosts to search' >&2; exit 1; }
+start=$(date +%s)
+
+log() { logger -t rpi-vpn-failover "$*"; echo "$*"; }
+
+selected=$(cat /etc/rpi-vpn/profiles/ikev2-selected 2>/dev/null || true)
+
+while read -r host; do
+    echo "$host" | grep -Eq '^[a-z0-9-]+\.prod\.surfshark\.com$' || continue
+    [ $(( $(date +%s) - start )) -lt "$budget" ] || { log "search budget exhausted"; break; }
+
+    known=
+    if [ -s "$last_good" ] && [ "$(head -n1 "$last_good")" = "$host" ]; then
+        known=$(sed -n 2p "$last_good")
+    fi
+    candidates=$(printf '%s\n%s\n' "$known" "$("$libexec/resolve-doh-a" "$host" 2>/dev/null)" | awk 'NF && !seen[$1]++')
+    [ -n "$candidates" ] || { log "host=$host no-dns"; continue; }
+    responsive=$("$libexec/ike-probe" $candidates | head -n 3)
+    [ -n "$responsive" ] || { log "host=$host all-endpoints-blackholed"; continue; }
+
+    for ip in $responsive; do
+        verdict=$("$libexec/ike-netns-test" "$ip" "$host" 2>/dev/null | tail -n1)
+        log "host=$host ip=$ip result=${verdict%% *}"
+        case "$verdict" in
+            WORKS*)
+                if [ "$host" != "$selected" ]; then
+                    /usr/local/sbin/rpi-vpn-profile ikev2 select "$host" >/dev/null || continue
+                    log "failover selected=$host (was $selected)"
+                fi
+                umask 077
+                printf '%s\n%s\n' "$host" "$ip" >"$last_good.new"
+                mv "$last_good.new" "$last_good"
+                printf '%s %s\n' "$host" "$ip" >"$result"
+                exit 0
+                ;;
+        esac
+    done
+done <"$hosts_file"
+
+log "no working endpoint found"
+exit 1

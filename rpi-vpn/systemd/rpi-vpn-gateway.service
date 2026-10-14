@@ -1,0 +1,29 @@
+[Unit]
+Description=Raspberry Pi fail-closed VPN gateway forwarding
+Requires=nftables.service rpi-vpn-network.service
+After=nftables.service rpi-vpn-network.service
+Before=rpi-vpn-watchdog.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/rpi-vpn/config-gateway-nat arm
+ExecStart=/usr/sbin/sysctl -q -w net.ipv4.ip_forward=1
+ExecStop=/usr/sbin/sysctl -q -w net.ipv4.ip_forward=0
+ExecStop=-/usr/local/libexec/rpi-vpn/config-gateway-nat disarm
+RemainAfterExit=yes
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+StandardOutput=null
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

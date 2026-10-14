@@ -1,0 +1,120 @@
+#!/bin/sh
+set -eu
+
+mode_file=/etc/rpi-vpn/mode
+state_file=/run/rpi-vpn/state
+active_file=/run/rpi-vpn/active-mode
+new_mode=${1:-status}
+
+resolve_public() {
+    /usr/local/libexec/rpi-vpn/resolve-doh-a "$1" 2>/dev/null | head -n1 || true
+}
+
+cache_endpoint() {
+    mode=$1
+    case "$mode" in
+        wireguard)
+            host=$(cat /etc/rpi-vpn/profiles/wireguard/selected)
+            file=/etc/rpi-vpn/profiles/wireguard/endpoint-ip
+            ;;
+        openvpn-tcp)
+            host=$(sed 's/_tcp\.ovpn$//' /etc/rpi-vpn/profiles/openvpn/selected)
+            file=/etc/rpi-vpn/profiles/openvpn/endpoint-ip
+            ;;
+        *) return 0 ;;
+    esac
+    endpoint=$(resolve_public "$host")
+    if [ -n "$endpoint" ]; then
+        printf '%s\n' "$endpoint" >"$file.new"
+        chmod 0600 "$file.new"
+        mv "$file.new" "$file"
+    fi
+    [ -s "$file" ] || {
+        echo "No public endpoint is available for $mode" >&2
+        return 1
+    }
+}
+
+status() {
+    desired=$(cat "$mode_file" 2>/dev/null || echo ikev2)
+    active=$(cat "$active_file" 2>/dev/null || echo none)
+    state=$(cat "$state_file" 2>/dev/null || echo unknown)
+    printf 'desired=%s active=%s state=%s\n' "$desired" "$active" "$state"
+}
+
+wait_connected() {
+    expected=$1
+    remaining=${2:-240}
+    while [ "$remaining" -gt 0 ]; do
+        state=$(cat "$state_file" 2>/dev/null || echo unknown)
+        active=$(cat "$active_file" 2>/dev/null || echo none)
+        [ "$state" = connected ] && [ "$active" = "$expected" ] && return 0
+        sleep 1
+        remaining=$((remaining - 1))
+    done
+    return 1
+}
+
+case "$new_mode" in
+    status)
+        status
+        exit 0
+        ;;
+    ikev2|wireguard|openvpn-tcp|direct) ;;
+    *)
+        echo 'Usage: rpi-vpn-mode ikev2|wireguard|openvpn-tcp|direct|status' >&2
+        exit 2
+        ;;
+esac
+
+rm -f /run/rpi-vpn/fallback-message
+old_mode=$(cat "$mode_file" 2>/dev/null || echo ikev2)
+cache_endpoint "$new_mode"
+
+# Direct is the emergency fail-open mode. Once requested, never roll it back
+# to an unavailable VPN merely because an external reachability probe fails.
+if [ "$new_mode" = direct ]; then
+    umask 077
+    tmp=${mode_file}.new
+    printf '%s\n' direct >"$tmp"
+    chmod 0600 "$tmp"
+    mv "$tmp" "$mode_file"
+    systemctl restart rpi-vpn-watchdog.service
+    wait_connected direct 30 || true
+    status
+    [ "$(cat "$active_file" 2>/dev/null || echo none)" = direct ]
+    exit
+fi
+
+[ "$old_mode" = "$new_mode" ] && {
+    systemctl restart rpi-vpn-watchdog.service
+    wait_connected "$new_mode" 240
+    status
+    exit 0
+}
+
+umask 077
+tmp=${mode_file}.new
+printf '%s\n' "$new_mode" >"$tmp"
+chmod 0600 "$tmp"
+mv "$tmp" "$mode_file"
+systemctl restart rpi-vpn-watchdog.service
+
+if wait_connected "$new_mode" 240; then
+    status
+    exit 0
+fi
+
+echo "Mode $new_mode failed health checks; rolling back to $old_mode" >&2
+printf '%s\n' "$old_mode" >"$tmp"
+chmod 0600 "$tmp"
+mv "$tmp" "$mode_file"
+systemctl restart rpi-vpn-watchdog.service
+if wait_connected "$old_mode" 100; then
+    status
+    exit 1
+fi
+
+echo "Rollback to $old_mode also failed; forwarding remains fail-closed" >&2
+status
+exit 1

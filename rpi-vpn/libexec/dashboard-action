@@ -1,0 +1,215 @@
+#!/bin/sh
+set -eu
+
+command=${1:-}
+argument=${2:-}
+profiles=/etc/rpi-vpn/profiles
+runtime=/run/rpi-vpn
+catalog=$profiles/surfshark-clusters.json
+
+selected_server() {
+    mode=$1
+    case "$mode" in
+        ikev2) cat "$profiles/ikev2-selected" 2>/dev/null || echo at-vie.prod.surfshark.com ;;
+        wireguard) cat "$profiles/wireguard/selected" 2>/dev/null || echo at-vie.prod.surfshark.com ;;
+        openvpn-tcp) sed 's/_tcp\.ovpn$//' "$profiles/openvpn/selected" 2>/dev/null || echo at-vie.prod.surfshark.com ;;
+        direct) echo direct ;;
+    esac
+}
+
+status_json() {
+    mode=$(cat /etc/rpi-vpn/mode 2>/dev/null || echo ikev2)
+    state=$(cat "$runtime/state" 2>/dev/null || echo unknown)
+    fallback_message=$(cat "$runtime/fallback-message" 2>/dev/null || true)
+    server=$(selected_server "$mode")
+    if [ "$server" = direct ]; then
+        country=Direct
+        location=ISP
+    else
+        country=$(jq -r --arg host "$server" '.[] | select(.connectionName == $host) | .country' "$catalog" | head -n1)
+        location=$(jq -r --arg host "$server" '.[] | select(.connectionName == $host) | .location' "$catalog" | head -n1)
+        [ -n "$country" ] || country=Unknown
+        [ -n "$location" ] || location=Unknown
+    fi
+
+    public_cache=$runtime/dashboard-public-ip
+    now=$(date +%s)
+    cache_time=$(stat -c %Y "$public_cache" 2>/dev/null || echo 0)
+    if [ $((now - cache_time)) -gt 30 ]; then
+        public_new=$(curl -4fsS --max-time 5 https://api.ipify.org 2>/dev/null || true)
+        case "$public_new" in
+            *.*.*.*) printf '%s\n' "$public_new" >"$public_cache"; chmod 0600 "$public_cache" ;;
+        esac
+    fi
+    public_ip=$(cat "$public_cache" 2>/dev/null || echo '')
+
+    case "$mode" in
+        ikev2) vpn_ip=$(ip -4 route show table 220 default | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1);exit}}') ;;
+        wireguard) vpn_ip=$(ip -4 -o addr show wg0 2>/dev/null | awk '{split($4,a,"/");print a[1];exit}') ;;
+        openvpn-tcp) vpn_ip=$(ip -4 -o addr show tun0 2>/dev/null | awk '{split($4,a,"/");print a[1];exit}') ;;
+        direct) vpn_ip=192.168.31.82 ;;
+    esac
+
+    uptime_seconds=$(cut -d. -f1 /proc/uptime)
+    state_since=$(stat -c %Y "$runtime/state" 2>/dev/null || echo "$now")
+    connected_seconds=$((now - state_since))
+    [ "$connected_seconds" -ge 0 ] || connected_seconds=0
+    cpu_percent=$(awk -v cores="$(nproc)" '{v=($1/cores)*100; if(v>100)v=100; printf "%.0f",v}' /proc/loadavg)
+    memory_percent=$(awk '/MemTotal/{t=$2}/MemAvailable/{a=$2}END{printf "%.0f",(t-a)*100/t}' /proc/meminfo)
+    disk_percent=$(df -P / | awk 'NR==2{gsub(/%/,"",$5);print $5}')
+    temperature=$(vcgencmd measure_temp 2>/dev/null | sed -n "s/.*=\([0-9.]*\).*/\1/p")
+    [ -n "$temperature" ] || temperature=$(awk '{printf "%.1f",$1/1000}' /sys/class/thermal/thermal_zone0/temp)
+    throttled=$(vcgencmd get_throttled 2>/dev/null | cut -d= -f2)
+    [ -n "$throttled" ] || throttled=unknown
+    latency=$(ping -4 -c 1 -W 2 1.1.1.1 2>/dev/null | sed -n 's/.*time=\([0-9.]*\).*/\1/p' | cut -d. -f1)
+    [ -n "$latency" ] || latency=0
+    clients=$(awk -v now="$now" '$1 > now {count++} END{print count+0}' /var/lib/rpi-vpn/dnsmasq.leases 2>/dev/null || echo 0)
+    rx=$(cat /sys/class/net/eth0/statistics/rx_bytes)
+    tx=$(cat /sys/class/net/eth0/statistics/tx_bytes)
+    smart=false
+    [ -e /etc/rpi-vpn/smart-routing-enabled ] && smart=true
+    prefixes=$(sed -n 's/^prefixes=//p' /var/lib/rpi-vpn/iran-ipv4.meta 2>/dev/null || true)
+    updated=$(sed -n 's/^updated_at=//p' /var/lib/rpi-vpn/iran-ipv4.meta 2>/dev/null || true)
+    [ -n "$prefixes" ] || prefixes=0
+
+    jq -n \
+        --arg mode "$mode" --arg state "$state" --arg country "$country" --arg location "$location" \
+        --arg server "$server" --arg publicIp "$public_ip" --arg vpnIp "$vpn_ip" --arg throttled "$throttled" \
+        --arg updated "$updated" --arg fallbackMessage "$fallback_message" --argjson smart "$smart" \
+        --argjson uptime "$uptime_seconds" --argjson connected "$connected_seconds" \
+        --argjson cpu "$cpu_percent" --argjson memory "$memory_percent" --argjson disk "$disk_percent" \
+        --argjson temp "$temperature" --argjson latency "$latency" --argjson clients "$clients" \
+        --argjson rx "$rx" --argjson tx "$tx" --argjson prefixes "$prefixes" \
+        '{mode:$mode,state:$state,fallbackMessage:$fallbackMessage,country:$country,location:$location,server:$server,publicIp:$publicIp,vpnIp:$vpnIp,uptimeSeconds:$uptime,connectedSeconds:$connected,cpuPercent:$cpu,memoryPercent:$memory,diskPercent:$disk,temperatureC:$temp,latencyMs:$latency,throttled:$throttled,smartRouting:$smart,iranPrefixes:$prefixes,iranUpdatedAt:$updated,clients:$clients,rxBytes:$rx,txBytes:$tx}'
+}
+
+countries_json() {
+    ovpn=$(find "$profiles/openvpn/tcp" -maxdepth 1 -type f -name '*_tcp.ovpn' -printf '%f\n' | sed 's/_tcp\.ovpn$//' | jq -R . | jq -s .)
+    jq --argjson ovpn "$ovpn" '
+      [.[] | select(.connectionName) | .connectionName as $host | {
+        country, countryCode, location, hostname: $host, load,
+        wireguard: (.pubKey != null), openvpn: (($ovpn | index($host)) != null)
+      }] | unique_by(.hostname) | sort_by(.country, .location)
+    ' "$catalog"
+}
+
+logs_json() {
+    limit=$1
+    journalctl -u rpi-vpn-watchdog.service -u rpi-vpn-openvpn.service -u rpi-vpn-iran-routes.service \
+        -n "$limit" --no-pager -o json --output-fields=__REALTIME_TIMESTAMP,SYSLOG_IDENTIFIER,MESSAGE,PRIORITY 2>/dev/null |
+      jq -s 'map({
+        id: (.__REALTIME_TIMESTAMP // "0"),
+        time: (((.__REALTIME_TIMESTAMP // "0") | tonumber / 1000000) | strftime("%H:%M:%S")),
+        level: (if ((.PRIORITY // "6") | tonumber) <= 3 then "error" elif ((.PRIORITY // "6") | tonumber) <= 4 then "warn" else "info" end),
+        source: (.SYSLOG_IDENTIFIER // "system"), message: (.MESSAGE // "")
+      })'
+}
+
+apply_profile() {
+    mode=$1
+    hostname=${2:-}
+    case "$mode" in
+        direct)
+            /usr/local/sbin/rpi-vpn-mode direct
+            return
+            ;;
+        ikev2|wireguard|openvpn-tcp) ;;
+        *) echo 'Invalid VPN protocol' >&2; exit 2 ;;
+    esac
+    echo "$hostname" | grep -Eq '^[a-z0-9-]+\.prod\.surfshark\.com$' || { echo 'Invalid hostname' >&2; exit 2; }
+    jq -e --arg host "$hostname" '.[] | select(.connectionName == $host)' "$catalog" >/dev/null || { echo 'Unknown Surfshark server' >&2; exit 2; }
+    old_mode=$(cat /etc/rpi-vpn/mode)
+    backup=$(mktemp -d /run/rpi-vpn/dashboard-country.XXXXXX)
+    trap 'rm -rf "$backup"' EXIT INT TERM
+    cp -a /etc/swanctl/conf.d/20-surfshark-ikev2.conf "$backup/ike.conf"
+    cp -a "$profiles/ikev2-selected" "$backup/ike.selected"
+    cp -a /etc/wireguard/wg0.conf "$backup/wg0.conf"
+    cp -a "$profiles/wireguard/selected" "$backup/wg.selected"
+    cp -a "$profiles/openvpn/selected" "$backup/openvpn.selected"
+    [ -e "$profiles/wireguard/endpoint-ip" ] && cp -a "$profiles/wireguard/endpoint-ip" "$backup/wg.endpoint" || true
+    [ -e "$profiles/openvpn/endpoint-ip" ] && cp -a "$profiles/openvpn/endpoint-ip" "$backup/openvpn.endpoint" || true
+
+    if /usr/local/sbin/rpi-vpn-profile "$mode" select "$hostname" && /usr/local/sbin/rpi-vpn-mode "$mode"; then
+        return 0
+    fi
+
+    install -o root -g root -m 0600 "$backup/ike.conf" /etc/swanctl/conf.d/20-surfshark-ikev2.conf
+    install -o root -g root -m 0600 "$backup/ike.selected" "$profiles/ikev2-selected"
+    install -o root -g root -m 0600 "$backup/wg0.conf" /etc/wireguard/wg0.conf
+    install -o root -g root -m 0600 "$backup/wg.selected" "$profiles/wireguard/selected"
+    install -o root -g root -m 0600 "$backup/openvpn.selected" "$profiles/openvpn/selected"
+    [ -e "$backup/wg.endpoint" ] && install -o root -g root -m 0600 "$backup/wg.endpoint" "$profiles/wireguard/endpoint-ip"
+    [ -e "$backup/openvpn.endpoint" ] && install -o root -g root -m 0600 "$backup/openvpn.endpoint" "$profiles/openvpn/endpoint-ip"
+    /usr/local/sbin/rpi-vpn-profile openvpn-tcp select "$(sed 's/_tcp\.ovpn$//' "$profiles/openvpn/selected")" >/dev/null 2>&1 || true
+    /usr/local/sbin/rpi-vpn-mode "$old_mode" >/dev/null 2>&1 || true
+    echo 'VPN change failed; previous protocol and server restored' >&2
+    exit 1
+}
+
+select_country() {
+    apply_profile "$(cat /etc/rpi-vpn/mode)" "$1"
+}
+
+change_password() {
+    IFS= read -r new_password || { echo 'Password input is required' >&2; exit 2; }
+    printf '%s\n' "$new_password" | LC_ALL=C grep -Eq '^[A-Za-z0-9!@%+_=./-]{12,72}$' || {
+        echo 'Password does not meet the required format' >&2
+        exit 2
+    }
+    env_file=/etc/rpi-vpn/dashboard.env
+    temporary=$(mktemp /etc/rpi-vpn/dashboard.env.XXXXXX)
+    trap 'rm -f "$temporary"' EXIT INT TERM
+    grep -v '^DASHBOARD_PASSWORD=' "$env_file" >"$temporary"
+    printf 'DASHBOARD_PASSWORD=%s\n' "$new_password" >>"$temporary"
+    chown root:root "$temporary"
+    chmod 0600 "$temporary"
+    mv "$temporary" "$env_file"
+    trap - EXIT INT TERM
+}
+
+case "$command" in
+    status) status_json ;;
+    countries) countries_json ;;
+    logs)
+        echo "$argument" | grep -Eq '^[0-9]+$' || exit 2
+        [ "$argument" -le 200 ] || exit 2
+        logs_json "$argument"
+        ;;
+    mode)
+        case "$argument" in ikev2|wireguard|openvpn-tcp|direct) ;; *) exit 2 ;; esac
+        /usr/local/sbin/rpi-vpn-mode "$argument"
+        rm -f "$runtime/dashboard-public-ip"
+        ;;
+    restart)
+        /usr/local/sbin/rpi-vpn-mode "$(cat /etc/rpi-vpn/mode)"
+        rm -f "$runtime/dashboard-public-ip"
+        ;;
+    country)
+        select_country "$argument"
+        rm -f "$runtime/dashboard-public-ip"
+        ;;
+    apply)
+        apply_profile "$argument" "${3:-}"
+        rm -f "$runtime/dashboard-public-ip"
+        ;;
+    password) change_password ;;
+    smart)
+        case "$argument" in
+            on)
+                touch /etc/rpi-vpn/smart-routing-enabled
+                chmod 0600 /etc/rpi-vpn/smart-routing-enabled
+                if [ -s /var/lib/rpi-vpn/iran-ipv4.nft ]; then
+                    /usr/local/libexec/rpi-vpn/update-iran-routes load
+                else
+                    /usr/local/libexec/rpi-vpn/update-iran-routes update
+                fi
+                ;;
+            off)
+                rm -f /etc/rpi-vpn/smart-routing-enabled
+                nft flush set inet rpi_vpn_gateway iran_ipv4
+                ;;
+            *) exit 2 ;;
+        esac
+        ;;
+    *) echo 'Unsupported dashboard action' >&2; exit 2 ;;
+esac

@@ -1,0 +1,14 @@
+[Unit]
+Description=Publish Raspberry Pi VPN dashboard LAN address over mDNS
+After=avahi-daemon.service network-online.target rpi-vpn-network.service
+Requires=avahi-daemon.service rpi-vpn-network.service
+
+[Service]
+Type=simple
+ExecStartPre=/usr/local/libexec/rpi-vpn/wait-ethernet-address 90
+ExecStart=/usr/bin/avahi-publish-address -a -R pi.local 192.168.31.82
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target

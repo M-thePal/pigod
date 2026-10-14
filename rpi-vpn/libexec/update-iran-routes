@@ -1,0 +1,82 @@
+#!/bin/sh
+set -eu
+
+mode=${1:-update}
+state_dir=/var/lib/rpi-vpn
+cache=$state_dir/iran-ipv4.nft
+meta=$state_dir/iran-ipv4.meta
+enabled=/etc/rpi-vpn/smart-routing-enabled
+source_url=https://ftp.ripe.net/pub/stats/ripencc/delegated-ripencc-latest
+
+umask 077
+install -d -o root -g root -m 0700 "$state_dir"
+
+apply_cache() {
+    [ -s "$cache" ] || { echo 'Iran route cache is unavailable' >&2; return 1; }
+    nft -c -f "$cache"
+    nft -f "$cache"
+}
+
+case "$mode" in
+    load)
+        [ -e "$enabled" ] && apply_cache || nft flush set inet rpi_vpn_gateway iran_ipv4
+        exit
+        ;;
+    update) ;;
+    *) echo 'Usage: update-iran-routes update|load' >&2; exit 2 ;;
+esac
+
+raw=$state_dir/delegated-ripencc.new
+cidrs=$state_dir/iran-ipv4.cidrs.new
+rules=$state_dir/iran-ipv4.nft.new
+
+curl -fsSL --retry 3 --retry-delay 3 --connect-timeout 15 --max-time 180 -o "$raw" "$source_url"
+python3 - "$raw" "$cidrs" <<'PY'
+import ipaddress
+import sys
+
+source, destination = sys.argv[1:]
+networks = []
+records = 0
+addresses = 0
+with open(source, encoding="ascii", errors="strict") as handle:
+    for line in handle:
+        fields = line.rstrip("\n").split("|")
+        if len(fields) < 7 or fields[1] != "IR" or fields[2] != "ipv4":
+            continue
+        start = ipaddress.IPv4Address(fields[3])
+        count = int(fields[4])
+        records += 1
+        addresses += count
+        end = ipaddress.IPv4Address(int(start) + count - 1)
+        networks.extend(ipaddress.summarize_address_range(start, end))
+
+collapsed = list(ipaddress.collapse_addresses(networks))
+if records < 1500 or addresses < 5_000_000 or len(collapsed) < 300:
+    raise SystemExit(f"RIPE validation failed: records={records} addresses={addresses} prefixes={len(collapsed)}")
+with open(destination, "w", encoding="ascii") as handle:
+    for network in collapsed:
+        handle.write(f"{network}\n")
+print(f"records={records} addresses={addresses} prefixes={len(collapsed)}")
+PY
+
+prefixes=$(wc -l <"$cidrs" | tr -d ' ')
+{
+    echo 'flush set inet rpi_vpn_gateway iran_ipv4'
+    printf 'add element inet rpi_vpn_gateway iran_ipv4 { '
+    paste -sd, "$cidrs"
+    echo ' }'
+} >"$rules"
+chmod 0600 "$rules" "$cidrs"
+nft -c -f "$rules"
+install -o root -g root -m 0600 "$rules" "$cache"
+{
+    printf 'prefixes=%s\n' "$prefixes"
+    printf 'updated_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    printf 'source=%s\n' "$source_url"
+} >"$meta"
+chmod 0600 "$meta"
+rm -f "$raw" "$cidrs" "$rules"
+
+[ -e "$enabled" ] && apply_cache
+logger -t rpi-vpn-iran-routes "updated prefixes=$prefixes source=RIPE"

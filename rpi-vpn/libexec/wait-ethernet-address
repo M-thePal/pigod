@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+remaining=${1:-90}
+
+while [ "$remaining" -gt 0 ]; do
+    if /usr/sbin/ip -4 -o address show dev eth0 | /usr/bin/grep -q ' 192\.168\.31\.82/24 '; then
+        exit 0
+    fi
+    /usr/bin/sleep 1
+    remaining=$((remaining - 1))
+done
+
+echo 'eth0 did not acquire required static address 192.168.31.82/24' >&2
+exit 1

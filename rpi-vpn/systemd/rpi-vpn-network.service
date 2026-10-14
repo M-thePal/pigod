@@ -1,0 +1,31 @@
+[Unit]
+Description=Ensure persistent static Ethernet configuration for the VPN gateway
+Wants=NetworkManager.service
+After=NetworkManager.service
+Before=rpi-vpn-gateway.service rpi-vpn-lan.service rpi-vpn-watchdog.service rpi-vpn-dashboard.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/rpi-vpn/network-static
+RemainAfterExit=yes
+TimeoutStartSec=90s
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/etc/NetworkManager/system-connections /etc/netplan /run/NetworkManager
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=false
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rpi-vpn-network
+
+[Install]
+WantedBy=multi-user.target

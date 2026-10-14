@@ -1,0 +1,60 @@
+table inet rpi_vpn_gateway {
+    set iran_ipv4 {
+        type ipv4_addr
+        flags interval
+        auto-merge
+    }
+
+    chain dns_redirect {
+        type nat hook prerouting priority dstnat; policy accept;
+        iifname "eth0" ip saddr 192.168.31.0/24 udp dport 53 redirect to :53
+        iifname "eth0" ip saddr 192.168.31.0/24 tcp dport 53 redirect to :53
+    }
+
+    chain input_services {
+        type filter hook input priority -10; policy accept;
+        iifname "wlan0" udp dport { 53, 67 } drop
+        iifname "wlan0" tcp dport 53 drop
+        ipsec in reqid != 0 udp dport 53 drop
+        ipsec in reqid != 0 tcp dport 53 drop
+    }
+
+    chain prerouting_mark {
+        type filter hook prerouting priority mangle; policy accept;
+        ipsec in reqid != 0 meta mark set 0
+        iifname "eth0" ip saddr 192.168.31.0/24 ip daddr @iran_ipv4 meta mark set 0x495241
+        iifname "eth0" ip saddr 192.168.31.0/24 ip daddr != { 192.168.31.0/24, 192.168.10.0/24 } meta mark 0 meta mark set 0x525049
+    }
+
+    chain output_mark {
+        type route hook output priority mangle; policy accept;
+        ip daddr @iran_ipv4 meta mark set 0x495241
+    }
+
+    chain vpn_lan_out {
+    }
+
+    chain vpn_lan_return {
+    }
+
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+        ip daddr 192.168.31.0/24 ct state invalid counter drop
+        meta mark 0x495241 oifname "eth0" tcp flags syn counter tcp option maxseg size set 1452
+        meta mark 0x495241 oifname "eth0" ct state new,established counter accept
+        iifname "eth0" oifname "eth0" ip saddr @iran_ipv4 ip daddr 192.168.31.0/24 ct state established,related counter accept
+        ip daddr 192.168.31.0/24 counter jump vpn_lan_return
+        iifname "eth0" ip saddr 192.168.31.0/24 ip daddr != { 192.168.31.0/24, 192.168.10.0/24 } counter jump vpn_lan_out
+        iifname "eth0" ip saddr 192.168.31.0/24 counter drop
+        ip daddr 192.168.31.0/24 counter drop
+    }
+
+    chain vpn_snat {
+    }
+
+    chain postrouting_nat {
+        type nat hook postrouting priority srcnat; policy accept;
+        meta mark 0x495241 oifname "eth0" ip saddr 192.168.31.0/24 counter masquerade
+        counter jump vpn_snat
+    }
+}

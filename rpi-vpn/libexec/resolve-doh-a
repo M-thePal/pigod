@@ -1,0 +1,181 @@
+#!/usr/bin/python3
+"""Resolve public IPv4 addresses through pinned DNS-over-HTTPS endpoints."""
+
+import http.client
+import ipaddress
+import secrets
+import ssl
+import struct
+import sys
+
+
+RESOLVERS = (
+    ("76.76.2.11", "/p0"),
+    ("76.76.10.11", "/p0"),
+    ("94.140.14.140", "/dns-query"),
+    ("94.140.14.141", "/dns-query"),
+)
+
+
+def encode_name(host):
+    labels = host.rstrip(".").lower().split(".")
+    if not labels or len(host) > 253:
+        raise ValueError("invalid hostname")
+    encoded = bytearray()
+    for label in labels:
+        raw = label.encode("ascii")
+        if not raw or len(raw) > 63 or any(
+            not (byte == 45 or 48 <= byte <= 57 or 97 <= byte <= 122)
+            for byte in raw
+        ):
+            raise ValueError("invalid hostname")
+        encoded.append(len(raw))
+        encoded.extend(raw)
+    encoded.append(0)
+    return bytes(encoded), ".".join(labels)
+
+
+def decode_name(message, offset, depth=0):
+    if depth > 12:
+        raise ValueError("DNS compression loop")
+    labels = []
+    resume = None
+    while True:
+        if offset >= len(message):
+            raise ValueError("truncated DNS name")
+        size = message[offset]
+        if size & 0xC0 == 0xC0:
+            if offset + 1 >= len(message):
+                raise ValueError("truncated DNS pointer")
+            pointer = ((size & 0x3F) << 8) | message[offset + 1]
+            if pointer >= len(message):
+                raise ValueError("invalid DNS pointer")
+            resume = offset + 2 if resume is None else resume
+            nested, _ = decode_name(message, pointer, depth + 1)
+            labels.extend(nested)
+            return labels, resume
+        if size & 0xC0:
+            raise ValueError("invalid DNS label")
+        offset += 1
+        if size == 0:
+            return labels, offset if resume is None else resume
+        if offset + size > len(message):
+            raise ValueError("truncated DNS label")
+        labels.append(message[offset : offset + size].decode("ascii").lower())
+        offset += size
+
+
+def parse_response(message, transaction_id, expected_host):
+    if len(message) < 12:
+        raise ValueError("truncated DNS response")
+    response_id, flags, qdcount, ancount, _, _ = struct.unpack("!6H", message[:12])
+    if response_id != transaction_id or not flags & 0x8000 or flags & 0x000F:
+        raise ValueError("invalid DNS response")
+    if qdcount != 1:
+        raise ValueError("unexpected DNS question count")
+
+    labels, offset = decode_name(message, 12)
+    if offset + 4 > len(message):
+        raise ValueError("truncated DNS question")
+    qtype, qclass = struct.unpack("!HH", message[offset : offset + 4])
+    offset += 4
+    if ".".join(labels) != expected_host or qtype != 1 or qclass != 1:
+        raise ValueError("mismatched DNS question")
+
+    addresses = []
+    for _ in range(ancount):
+        _, offset = decode_name(message, offset)
+        if offset + 10 > len(message):
+            raise ValueError("truncated DNS answer")
+        record_type, record_class, _, length = struct.unpack(
+            "!HHIH", message[offset : offset + 10]
+        )
+        offset += 10
+        if offset + length > len(message):
+            raise ValueError("truncated DNS record")
+        if record_type == 1 and record_class == 1 and length == 4:
+            address = ipaddress.IPv4Address(message[offset : offset + length])
+            if address.is_global:
+                addresses.append(str(address))
+        offset += length
+    return addresses
+
+
+def query(resolver, path, question, transaction_id, host):
+    connection = http.client.HTTPSConnection(
+        resolver, timeout=4, context=ssl.create_default_context()
+    )
+    try:
+        connection.request(
+            "POST",
+            path,
+            body=question,
+            headers={
+                "Accept": "application/dns-message",
+                "Content-Type": "application/dns-message",
+            },
+        )
+        response = connection.getresponse()
+        body = response.read(65536)
+        if response.status != 200:
+            raise ValueError(f"DoH HTTP status {response.status}")
+        return parse_response(body, transaction_id, host)
+    finally:
+        connection.close()
+
+
+def resolve(host):
+    encoded, normalized = encode_name(host)
+    results = []
+    for _ in range(2):
+        for resolver, path in RESOLVERS:
+            transaction_id = secrets.randbits(16)
+            question = struct.pack("!HHHHHH", transaction_id, 0x0100, 1, 0, 0, 0)
+            question += encoded + struct.pack("!HH", 1, 1)
+            try:
+                answers = query(resolver, path, question, transaction_id, normalized)
+            except (OSError, ssl.SSLError, http.client.HTTPException, ValueError):
+                continue
+            for address in answers:
+                if address not in results:
+                    results.append(address)
+            if len(results) >= 12:
+                break
+    return results[:12]
+
+
+def self_test():
+    transaction_id = 0x1234
+    encoded, host = encode_name("vpn.example.com")
+    question = encoded + struct.pack("!HH", 1, 1)
+    header = struct.pack("!HHHHHH", transaction_id, 0x8180, 1, 1, 0, 0)
+    answer = b"\xc0\x0c" + struct.pack("!HHIH", 1, 1, 60, 4)
+    message = header + question + answer + ipaddress.IPv4Address("8.8.4.4").packed
+    assert parse_response(message, transaction_id, host) == ["8.8.4.4"]
+
+    private = header + question + answer + ipaddress.IPv4Address("10.0.0.1").packed
+    assert parse_response(private, transaction_id, host) == []
+
+
+def main():
+    if len(sys.argv) != 2:
+        print(f"usage: {sys.argv[0]} hostname", file=sys.stderr)
+        return 2
+    if sys.argv[1] == "--self-test":
+        self_test()
+        print("ok")
+        return 0
+    try:
+        addresses = resolve(sys.argv[1])
+    except (UnicodeError, ValueError):
+        print("invalid hostname", file=sys.stderr)
+        return 2
+    if not addresses:
+        print("no public IPv4 answer from pinned DoH resolvers", file=sys.stderr)
+        return 1
+    print("\n".join(addresses))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

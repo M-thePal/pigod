@@ -1,0 +1,34 @@
+[Unit]
+Description=Lightweight Raspberry Pi VPN management dashboard
+After=network-online.target rpi-vpn-network.service rpi-vpn-watchdog.service
+Wants=network-online.target
+Requires=rpi-vpn-network.service
+
+[Service]
+Type=simple
+User=rpi-vpn-ui
+Group=rpi-vpn-ui
+EnvironmentFile=/etc/rpi-vpn/dashboard.env
+WorkingDirectory=/opt/rpi-vpn-dashboard
+ExecStartPre=/usr/local/libexec/rpi-vpn/wait-ethernet-address 90
+ExecStart=/usr/bin/node /opt/rpi-vpn-dashboard/server.mjs
+Restart=on-failure
+RestartSec=3s
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/etc/rpi-vpn /etc/wireguard /etc/swanctl/conf.d /run/rpi-vpn /var/lib/rpi-vpn /etc/resolv.conf
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+MemoryMax=128M
+TasksMax=64
+StandardOutput=null
+StandardError=journal
+SyslogIdentifier=rpi-vpn-dashboard
+
+[Install]
+WantedBy=multi-user.target

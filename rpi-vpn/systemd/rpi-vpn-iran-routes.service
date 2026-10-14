@@ -1,0 +1,27 @@
+[Unit]
+Description=Update Iranian IPv4 smart-routing ranges from RIPE NCC
+Wants=network-online.target
+After=network-online.target nftables.service rpi-vpn-watchdog.service
+Requires=nftables.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/local/libexec/rpi-vpn/update-iran-routes load
+ExecStart=/usr/local/libexec/rpi-vpn/update-iran-routes update
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/rpi-vpn
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+MemoryMax=48M
+TasksMax=16
+

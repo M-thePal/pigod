@@ -1,0 +1,157 @@
+#!/bin/sh
+set -eu
+
+action=${1:-}
+mode=${2:-}
+arg=${3:-}
+runtime=/run/rpi-vpn
+endpoint_file=$runtime/endpoint-ip
+
+install -d -o root -g root -m 0700 "$runtime"
+
+table_exists() {
+    nft list table inet rpi_vpn_gateway >/dev/null 2>&1
+}
+
+ensure_rule() {
+    priority=$1
+    expression=$2
+    ip -4 rule show | grep -q "^[[:space:]]*$priority:.*$expression" ||
+        sh -c "ip -4 rule add priority $priority $expression"
+}
+
+clear_priority() {
+    priority=$1
+    while ip -4 rule del priority "$priority" 2>/dev/null; do :; done
+}
+
+arm_gateway() {
+    ensure_rule 75 'fwmark 0x495241/0xffffff lookup main'
+    ensure_rule 80 'fwmark 0x525049/0xffffff lookup 220'
+    ensure_rule 100 'to 192.168.31.0/24 lookup main'
+    ensure_rule 110 'to 192.168.10.0/24 lookup main'
+    ensure_rule 220 'lookup 220'
+    ip -4 route show table 220 | grep -q '^unreachable default.*metric 32767' ||
+        ip -4 route add unreachable default metric 32767 table 220
+}
+
+clear_endpoint() {
+    clear_priority 70
+    clear_priority 90
+    if [ -s "$endpoint_file" ]; then
+        old_endpoint=$(cat "$endpoint_file")
+        ip -4 route del "$old_endpoint/32" via 192.168.31.1 dev eth0 2>/dev/null || true
+        rm -f "$endpoint_file"
+    fi
+}
+
+set_endpoint() {
+    endpoint=$1
+    case "$endpoint" in
+        ''|*[!0-9.]*) echo 'A valid IPv4 endpoint is required' >&2; exit 2 ;;
+    esac
+    clear_endpoint
+    ip -4 route replace "$endpoint/32" via 192.168.31.1 dev eth0 src 192.168.31.82 metric 10
+    ip -4 rule add priority 70 to "$endpoint/32" lookup main
+    printf '%s\n' "$endpoint" >"$endpoint_file"
+    chmod 0600 "$endpoint_file"
+}
+
+flush_dynamic() {
+    table_exists || return 0
+    nft -f - <<'EOF'
+flush chain inet rpi_vpn_gateway vpn_lan_out
+flush chain inet rpi_vpn_gateway vpn_lan_return
+flush chain inet rpi_vpn_gateway vpn_snat
+EOF
+}
+
+fail_closed() {
+    flush_dynamic
+    ip -4 route flush table 220 2>/dev/null || true
+    ip -4 route add unreachable default metric 32767 table 220 2>/dev/null || true
+}
+
+case "$action" in
+    arm)
+        arm_gateway
+        ;;
+    endpoint)
+        set_endpoint "$mode"
+        ;;
+    clear-endpoint)
+        clear_endpoint
+        ;;
+    down)
+        fail_closed
+        clear_endpoint
+        ;;
+    up)
+        table_exists || { echo 'The rpi-vpn nftables table is unavailable' >&2; exit 1; }
+        arm_gateway
+        flush_dynamic
+        case "$mode" in
+            ikev2)
+                ike_reqid=$(ip xfrm policy 2>/dev/null | sed -n 's/.*reqid \([0-9][0-9]*\).*/\1/p' | head -n1)
+                [ -n "$ike_reqid" ] || { echo 'No active IKEv2 XFRM reqid found' >&2; exit 1; }
+                case "$arg" in ''|*[!0-9.]*) echo 'IKEv2 requires a VPN IPv4 source' >&2; exit 2 ;; esac
+                nft -f - <<EOF
+add rule inet rpi_vpn_gateway vpn_lan_out meta mark 0x525049 tcp flags syn counter tcp option maxseg size set 1310
+add rule inet rpi_vpn_gateway vpn_lan_out oifname "eth0" meta mark 0x525049 ct state new,established counter accept
+add rule inet rpi_vpn_gateway vpn_lan_return iifname "eth0" oifname "eth0" ipsec in reqid $ike_reqid ct state established,related tcp flags syn counter tcp option maxseg size set 1310
+add rule inet rpi_vpn_gateway vpn_lan_return iifname "eth0" oifname "eth0" ipsec in reqid $ike_reqid ct state established,related counter accept
+add rule inet rpi_vpn_gateway vpn_snat oifname "eth0" meta mark 0x525049 ip saddr 192.168.31.0/24 ip daddr != { 192.168.31.0/24, 192.168.10.0/24 } counter snat ip to $arg
+EOF
+                ;;
+            wireguard)
+                ip -4 route replace default dev wg0 table 220
+                ip -4 route add unreachable default metric 32767 table 220 2>/dev/null || true
+                nft -f - <<'EOF'
+add rule inet rpi_vpn_gateway vpn_lan_out oifname "wg0" tcp flags syn counter tcp option maxseg size set 1240
+add rule inet rpi_vpn_gateway vpn_lan_out oifname "wg0" ct state new,established counter accept
+add rule inet rpi_vpn_gateway vpn_lan_return iifname "wg0" oifname "eth0" ct state established,related tcp flags syn counter tcp option maxseg size set 1240
+add rule inet rpi_vpn_gateway vpn_lan_return iifname "wg0" oifname "eth0" ct state established,related counter accept
+add rule inet rpi_vpn_gateway vpn_snat oifname "wg0" ip saddr 192.168.31.0/24 counter masquerade
+EOF
+                ;;
+            openvpn-tcp)
+                ip -4 route replace default dev tun0 table 220
+                ip -4 route add unreachable default metric 32767 table 220 2>/dev/null || true
+                nft -f - <<'EOF'
+add rule inet rpi_vpn_gateway vpn_lan_out oifname "tun0" tcp flags syn counter tcp option maxseg size set 1200
+add rule inet rpi_vpn_gateway vpn_lan_out oifname "tun0" ct state new,established counter accept
+add rule inet rpi_vpn_gateway vpn_lan_return iifname "tun0" oifname "eth0" ct state established,related tcp flags syn counter tcp option maxseg size set 1200
+add rule inet rpi_vpn_gateway vpn_lan_return iifname "tun0" oifname "eth0" ct state established,related counter accept
+add rule inet rpi_vpn_gateway vpn_snat oifname "tun0" ip saddr 192.168.31.0/24 counter masquerade
+EOF
+                ;;
+            direct)
+                ip -4 route replace default via 192.168.31.1 dev eth0 src 192.168.31.82 table 220
+                ip -4 route add unreachable default metric 32767 table 220 2>/dev/null || true
+                nft -f - <<'EOF'
+add rule inet rpi_vpn_gateway vpn_lan_out oifname "eth0" ct state new,established counter accept
+add rule inet rpi_vpn_gateway vpn_lan_return iifname "eth0" oifname "eth0" ct state established,related counter accept
+add rule inet rpi_vpn_gateway vpn_snat oifname "eth0" ip saddr 192.168.31.0/24 ip daddr != { 192.168.31.0/24, 192.168.10.0/24 } counter masquerade
+EOF
+                ;;
+            *)
+                echo 'Unknown gateway mode' >&2
+                exit 2
+                ;;
+        esac
+        ;;
+    disarm)
+        fail_closed
+        clear_endpoint
+        clear_priority 75
+        clear_priority 80
+        clear_priority 100
+        clear_priority 110
+        clear_priority 220
+        ip -4 route flush table 220 2>/dev/null || true
+        ;;
+    *)
+        echo 'Usage: config-gateway-nat arm|endpoint IP|clear-endpoint|down|up MODE [ARG]|disarm' >&2
+        exit 2
+        ;;
+esac

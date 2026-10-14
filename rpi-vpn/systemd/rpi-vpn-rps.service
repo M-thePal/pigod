@@ -1,0 +1,15 @@
+[Unit]
+Description=Configure receive packet steering for Raspberry Pi Ethernet
+After=sys-subsystem-net-devices-eth0.device nftables.service
+BindsTo=sys-subsystem-net-devices-eth0.device
+
+[Service]
+Type=oneshot
+ExecStart=/sbin/sysctl -q -w net.core.netdev_max_backlog=2048
+ExecStart=/sbin/sysctl -q -w net.ipv4.tcp_mtu_probing=1
+ExecStart=/sbin/sysctl -q -w net.netfilter.nf_conntrack_max=32768
+ExecStart=/bin/sh -c 'for q in /sys/class/net/eth0/queues/rx-*/rps_cpus; do test ! -e "$q" || echo f >"$q"; done'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

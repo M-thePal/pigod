@@ -1,0 +1,61 @@
+#!/bin/sh
+set -eu
+
+runtime=/run/rpi-vpn
+state_dir=/var/lib/rpi-vpn
+dnsmasq_servers=/run/rpi-vpn-dnsmasq.servers
+mode=${1:-}
+
+/usr/bin/install -d -o root -g root -m 0700 "$runtime" "$state_dir"
+
+publish_dnsmasq_servers() {
+    temporary=$dnsmasq_servers.new
+    : >"$temporary"
+    for address in "$@"; do
+        case "$address" in
+            ''|*[!0-9a-fA-F:.]*) continue ;;
+        esac
+        printf 'server=%s\n' "$address" >>"$temporary"
+    done
+    [ -s "$temporary" ] || { rm -f "$temporary"; echo 'No valid DNS upstream is available' >&2; exit 1; }
+    chmod 0644 "$temporary"
+    mv "$temporary" "$dnsmasq_servers"
+    if /usr/bin/systemctl is-active --quiet rpi-vpn-lan.service; then
+        /usr/bin/systemctl kill --kill-whom=main --signal=HUP rpi-vpn-lan.service
+    fi
+}
+
+case "$mode" in
+    vpn)
+        vpn_file="$runtime/resolv.vpn"
+        {
+            echo '# Managed by rpi-vpn while Surfshark VPN is active'
+            echo 'nameserver 162.252.172.57'
+            echo 'nameserver 149.154.159.92'
+            echo 'options timeout:2 attempts:2'
+        } >"$vpn_file"
+        chmod 0600 "$vpn_file"
+        if ! cmp -s "$vpn_file" /etc/resolv.conf; then
+            /usr/bin/cp "$vpn_file" /etc/resolv.conf
+            chmod 0644 /etc/resolv.conf
+        fi
+        publish_dnsmasq_servers 162.252.172.57 149.154.159.92
+        ;;
+    direct)
+        direct_file=$state_dir/resolv.direct
+        if [ ! -s "$direct_file" ]; then
+            echo 'Direct resolver baseline is unavailable' >&2
+            exit 1
+        fi
+        if ! cmp -s "$direct_file" /etc/resolv.conf; then
+            /usr/bin/cp "$direct_file" /etc/resolv.conf
+            chmod 0644 /etc/resolv.conf
+        fi
+        set -- $(awk '$1 == "nameserver" { print $2 }' "$direct_file")
+        publish_dnsmasq_servers "$@"
+        ;;
+    *)
+        echo 'Usage: config-runtime-dns vpn|direct' >&2
+        exit 2
+        ;;
+esac

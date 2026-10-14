@@ -1,0 +1,22 @@
+[Unit]
+Description=Capture bounded Raspberry Pi VPN gateway diagnostics
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/rpi-vpn/diagnostics scheduled
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=false
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ReadWritePaths=/var/lib/rpi-vpn
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+MemoryMax=48M
+TasksMax=32

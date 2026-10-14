@@ -1,0 +1,143 @@
+IKE_FAILED	ad-leu.prod.surfshark.com	62.197.152.165	-
+BLOCKED_DATA	ae-dub.prod.surfshark.com	146.70.191.59	0 KB/s
+WORKS	al-tia.prod.surfshark.com	172.216.15.131	342 KB/s
+BLOCKED_DATA	am-evn.prod.surfshark.com	92.62.120.101	0 KB/s
+BLOCKED_DATA	ar-bua.prod.surfshark.com	89.117.41.85	0 KB/s
+BLOCKED_DATA	at-vie.prod.surfshark.com	37.19.195.87	0 KB/s
+BLOCKED_DATA	au-adl.prod.surfshark.com	86.38.100.6	0 KB/s
+BLOCKED_DATA	au-bne.prod.surfshark.com	86.38.102.13	0 KB/s
+WORKS	au-mel.prod.surfshark.com	82.21.109.11	200 KB/s
+IKE_FAILED	au-per.prod.surfshark.com	82.23.0.8	-
+IKE_FAILED	au-syd.prod.surfshark.com	149.88.101.24	-
+IKE_FAILED	az-bak.prod.surfshark.com	89.117.47.67	-
+WORKS	ba-sjj.prod.surfshark.com	89.117.46.35	572 KB/s
+WORKS	bd-dac.prod.surfshark.com	62.197.153.46	348 KB/s
+WORKS	be-anr.prod.surfshark.com	188.95.55.35	617 KB/s
+BLOCKED_DATA	be-bru.prod.surfshark.com	194.110.115.221	0 KB/s
+IKE_FAILED	bg-sof.prod.surfshark.com	185.9.16.213	-
+IKE_FAILED	bn-bwn.prod.surfshark.com	62.197.158.46	-
+IKE_FAILED	bo-sre.prod.surfshark.com	194.169.171.50	-
+BLOCKED_DATA	br-sao.prod.surfshark.com	149.102.251.168	0 KB/s
+BLOCKED_DATA	bs-nas.prod.surfshark.com	62.197.145.52	0 KB/s
+IKE_FAILED	bt-pbh.prod.surfshark.com	62.197.157.41	-
+IKE_FAILED	bz-blp.prod.surfshark.com	212.119.33.34	-
+BLOCKED_DATA	ca-mon.prod.surfshark.com	62.93.167.98	0 KB/s
+BLOCKED_DATA	ca-tor.prod.surfshark.com	37.19.211.29	0 KB/s
+BLOCKED_DATA	ca-van.prod.surfshark.com	84.20.25.105	0 KB/s
+BLOCKED_DATA	ch-zur.prod.surfshark.com	169.150.197.12	0 KB/s
+BLOCKED_DATA	cl-san.prod.surfshark.com	149.88.104.141	0 KB/s
+BLOCKED_DATA	co-bog.prod.surfshark.com	149.88.111.135	0 KB/s
+BLOCKED_DATA	cr-sjn.prod.surfshark.com	176.227.241.50	0 KB/s
+IKE_FAILED	cy-nic.prod.surfshark.com	84.46.131.35	-
+WORKS	cz-prg.prod.surfshark.com	185.152.64.178	789 KB/s
+WORKS	de-ber.prod.surfshark.com	86.38.98.36	118 KB/s
+BLOCKED_DATA	de-fra.prod.surfshark.com	146.70.178.125	0 KB/s
+IKE_FAILED	dk-cph.prod.surfshark.com	89.45.7.27	-
+BLOCKED_DATA	dz-alg.prod.surfshark.com	62.197.144.36	0 KB/s
+WORKS	ec-uio.prod.surfshark.com	92.62.122.20	320 KB/s
+IKE_FAILED	ee-tll.prod.surfshark.com	185.174.159.105	-
+IKE_FAILED	eg-cai.prod.surfshark.com	62.197.147.67	-
+BLOCKED_DATA	es-bcn.prod.surfshark.com	95.177.101.145	0 KB/s
+IKE_FAILED	es-mad.prod.surfshark.com	45.134.213.243	-
+BLOCKED_DATA	es-vlc.prod.surfshark.com	193.19.207.100	0 KB/s
+IKE_FAILED	fi-hel.prod.surfshark.com	193.56.113.42	-
+BLOCKED_DATA	fr-bod.prod.surfshark.com	45.134.79.166	0 KB/s
+IKE_FAILED	fr-mrs.prod.surfshark.com	138.199.16.150	-
+BLOCKED_DATA	fr-par.prod.surfshark.com	139.28.219.67	0 KB/s
+BLOCKED_DATA	ge-tbs.prod.surfshark.com	83.97.115.18	0 KB/s
+WORKS	gh-acc.prod.surfshark.com	172.216.244.34	371 KB/s
+IKE_FAILED	gl-goh.prod.surfshark.com	92.62.123.99	-
+BLOCKED_DATA	gr-ath.prod.surfshark.com	79.127.181.185	0 KB/s
+BLOCKED_DATA	hk-hkg.prod.surfshark.com	138.199.62.2	0 KB/s
+IKE_FAILED	hr-zag.prod.surfshark.com	149.102.247.143	-
+IKE_FAILED	hu-bud.prod.surfshark.com	146.70.120.29	-
+WORKS	id-jak.prod.surfshark.com	93.185.162.122	291 KB/s
+BLOCKED_DATA	ie-dub.prod.surfshark.com	149.34.242.74	0 KB/s
+IKE_FAILED	il-tlv.prod.surfshark.com	169.150.227.140	-
+BLOCKED_DATA	im-iom.prod.surfshark.com	62.197.148.53	0 KB/s
+IKE_FAILED	in-del.prod.surfshark.com	92.62.121.229	-
+WORKS	in-mum.prod.surfshark.com	176.227.240.73	189 KB/s
+BLOCKED_DATA	is-rkv.prod.surfshark.com	45.139.252.112	0 KB/s
+WORKS	it-mil.prod.surfshark.com	212.102.54.130	600 KB/s
+IKE_FAILED	it-rom.prod.surfshark.com	37.120.207.147	-
+BLOCKED_DATA	jp-tok.prod.surfshark.com	138.199.22.150	0 KB/s
+IKE_FAILED	kh-pnh.prod.surfshark.com	62.197.146.22	-
+WORKS	kr-seo.prod.surfshark.com	61.97.248.21	224 KB/s
+BLOCKED_DATA	kz-ura.prod.surfshark.com	217.9.250.101	0 KB/s
+IKE_FAILED	la-vte.prod.surfshark.com	194.169.168.22	-
+IKE_FAILED	li-qvu.prod.surfshark.com	62.197.150.51	-
+BLOCKED_DATA	lk-cmb.prod.surfshark.com	62.197.156.18	0 KB/s
+BLOCKED_DATA	lt-vno.prod.surfshark.com	62.197.149.117	0 KB/s
+BLOCKED_DATA	lu-ste.prod.surfshark.com	185.153.151.176	0 KB/s
+BLOCKED_DATA	lv-rig.prod.surfshark.com	80.246.31.100	0 KB/s
+IKE_FAILED	ma-rab.prod.surfshark.com	89.117.44.34	-
+BLOCKED_DATA	mc-mcm.prod.surfshark.com	62.197.151.36	0 KB/s
+IKE_FAILED	md-chi.prod.surfshark.com	217.9.245.85	-
+IKE_FAILED	me-tgd.prod.surfshark.com	62.197.159.20	-
+WORKS	mk-skp.prod.surfshark.com	217.9.244.99	688 KB/s
+BLOCKED_DATA	mm-nyt.prod.surfshark.com	45.95.242.39	0 KB/s
+BLOCKED_DATA	mn-uln.prod.surfshark.com	62.197.155.67	0 KB/s
+WORKS	mo-mfm.prod.surfshark.com	62.197.154.37	325 KB/s
+WORKS	mt-mla.prod.surfshark.com	86.38.103.53	611 KB/s
+BLOCKED_DATA	mx-qro.prod.surfshark.com	103.88.234.77	0 KB/s
+BLOCKED_DATA	my-kul.prod.surfshark.com	152.233.3.54	0 KB/s
+BLOCKED_DATA	ng-lag.prod.surfshark.com	79.127.149.49	0 KB/s
+BLOCKED_DATA	nl-ams.prod.surfshark.com	143.244.42.81	0 KB/s
+IKE_FAILED	no-osl.prod.surfshark.com	146.70.103.229	-
+WORKS	np-ktm.prod.surfshark.com	194.169.170.51	342 KB/s
+IKE_FAILED	nz-akl.prod.surfshark.com	62.93.164.231	-
+IKE_FAILED	pa-pac.prod.surfshark.com	185.244.139.83	-
+BLOCKED_DATA	pe-lim.prod.surfshark.com	95.173.223.110	0 KB/s
+IKE_FAILED	ph-mnl.prod.surfshark.com	151.240.11.7	-
+IKE_FAILED	pk-khi.prod.surfshark.com	151.244.60.32	-
+WORKS	pl-gdn.prod.surfshark.com	37.28.159.237	616 KB/s
+IKE_FAILED	pl-waw.prod.surfshark.com	45.134.212.48	-
+IKE_FAILED	pr-sju.prod.surfshark.com	45.139.253.2	-
+BLOCKED_DATA	pt-lis.prod.surfshark.com	149.88.20.93	0 KB/s
+BLOCKED_DATA	pt-opo.prod.surfshark.com	103.192.205.60	0 KB/s
+WORKS	py-asu.prod.surfshark.com	194.26.131.18	283 KB/s
+WORKS	ro-buc.prod.surfshark.com	185.102.217.194	674 KB/s
+IKE_FAILED	rs-beg.prod.surfshark.com	130.195.209.197	-
+IKE_FAILED	sa-ruh.prod.surfshark.com	45.150.5.35	-
+BLOCKED_DATA	se-sto.prod.surfshark.com	130.195.218.203	0 KB/s
+WORKS	sg-sng.prod.surfshark.com	156.146.56.130	316 KB/s
+IKE_FAILED	si-lju.prod.surfshark.com	195.158.249.25	-
+BLOCKED_DATA	sk-bts.prod.surfshark.com	146.70.114.179	0 KB/s
+IKE_FAILED	th-bkk.prod.surfshark.com	151.240.88.133	-
+BLOCKED_DATA	tr-ist.prod.surfshark.com	87.249.139.183	0 KB/s
+WORKS	tw-tai.prod.surfshark.com	45.144.227.33	293 KB/s
+BLOCKED_DATA	ua-iev.prod.surfshark.com	143.244.46.231	0 KB/s
+BLOCKED_DATA	uk-edi.prod.surfshark.com	188.240.57.107	0 KB/s
+IKE_FAILED	uk-gla.prod.surfshark.com	89.37.66.125	-
+WORKS	uk-lon.prod.surfshark.com	178.239.163.97	620 KB/s
+IKE_FAILED	uk-man.prod.surfshark.com	103.219.21.10	-
+IKE_FAILED	us-ash.prod.surfshark.com	151.240.254.30	-
+IKE_FAILED	us-atl.prod.surfshark.com	89.222.103.110	-
+IKE_FAILED	us-bdn.prod.surfshark.com	66.235.168.195	-
+WORKS	us-bna.prod.surfshark.com	82.26.162.33	391 KB/s
+IKE_FAILED	us-bos.prod.surfshark.com	43.225.189.106	-
+WORKS	us-buf.prod.surfshark.com	82.23.1.22	394 KB/s
+IKE_FAILED	us-chi.prod.surfshark.com	138.199.42.169	-
+WORKS	us-clt.prod.surfshark.com	165.140.84.50	424 KB/s
+BLOCKED_DATA	us-dal.prod.surfshark.com	2.56.189.82	0 KB/s
+WORKS	us-den.prod.surfshark.com	212.102.44.103	392 KB/s
+WORKS	us-dtw.prod.surfshark.com	199.79.241.19	405 KB/s
+BLOCKED_DATA	us-hou.prod.surfshark.com	37.19.221.93	0 KB/s
+IKE_FAILED	us-kan.prod.surfshark.com	74.80.182.89	-
+BLOCKED_DATA	us-las.prod.surfshark.com	79.110.53.13	0 KB/s
+IKE_FAILED	us-lax.prod.surfshark.com	185.193.157.176	-
+IKE_FAILED	us-ltm.prod.surfshark.com	45.43.19.211	-
+IKE_FAILED	us-mia.prod.surfshark.com	149.102.224.206	-
+BLOCKED_DATA	us-nyc.prod.surfshark.com	138.199.40.162	0 KB/s
+WORKS	us-oma.prod.surfshark.com	145.223.7.8	386 KB/s
+WORKS	us-phx.prod.surfshark.com	172.216.11.37	354 KB/s
+WORKS	us-sea.prod.surfshark.com	84.17.41.77	345 KB/s
+BLOCKED_DATA	us-sfo.prod.surfshark.com	89.117.45.133	0 KB/s
+BLOCKED_DATA	us-sjc.prod.surfshark.com	156.146.54.69	0 KB/s
+WORKS	us-slc.prod.surfshark.com	172.216.252.30	308 KB/s
+BLOCKED_DATA	uy-mvd.prod.surfshark.com	212.119.32.18	0 KB/s
+BLOCKED_DATA	uz-tas.prod.surfshark.com	94.154.124.83	0 KB/s
+BLOCKED_DATA	ve-car.prod.surfshark.com	45.149.3.34	0 KB/s
+BLOCKED_DATA	vn-hcm.prod.surfshark.com	83.97.112.32	0 KB/s
+BLOCKED_DATA	za-jnb.prod.surfshark.com	149.102.248.140	0 KB/s
+DONE

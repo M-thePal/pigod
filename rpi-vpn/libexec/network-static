@@ -1,0 +1,36 @@
+#!/bin/sh
+set -eu
+
+connection=rpi-vpn-eth0
+
+if ! /usr/bin/nmcli -t -f NAME connection show | /usr/bin/grep -Fxq "$connection"; then
+    /usr/bin/nmcli connection add \
+        type ethernet \
+        ifname eth0 \
+        con-name "$connection" \
+        ipv4.method manual \
+        ipv4.addresses 192.168.31.82/24 \
+        ipv4.gateway 192.168.31.1 \
+        ipv6.method disabled
+fi
+
+/usr/bin/nmcli connection modify "$connection" \
+    connection.interface-name eth0 \
+    connection.autoconnect yes \
+    connection.autoconnect-priority 100 \
+    ipv4.method manual \
+    ipv4.addresses 192.168.31.82/24 \
+    ipv4.gateway 192.168.31.1 \
+    ipv4.route-metric 100 \
+    ipv4.dns '' \
+    ipv4.ignore-auto-dns yes \
+    ipv4.never-default no \
+    ipv6.method disabled
+
+# Retain the generated DHCP connection for manual recovery only.
+if /usr/bin/nmcli -t -f NAME connection show | /usr/bin/grep -Fxq 'Wired connection 1'; then
+    /usr/bin/nmcli connection modify 'Wired connection 1' connection.autoconnect no
+fi
+
+/usr/bin/nmcli connection up "$connection"
+/usr/bin/logger -t rpi-vpn-network 'ensured persistent static eth0 192.168.31.82/24'

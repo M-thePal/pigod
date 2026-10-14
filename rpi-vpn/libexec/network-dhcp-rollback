@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+
+connection='Wired connection 1'
+
+if ! /usr/bin/nmcli -t -f NAME connection show | /usr/bin/grep -Fxq "$connection"; then
+    /usr/bin/nmcli connection add type ethernet ifname eth0 con-name "$connection" ipv4.method auto ipv6.method auto
+fi
+
+/usr/bin/nmcli connection modify "$connection" \
+    connection.interface-name eth0 \
+    connection.autoconnect yes \
+    connection.autoconnect-priority 200 \
+    ipv4.method auto \
+    ipv4.addresses '' \
+    ipv4.gateway '' \
+    ipv4.dns '' \
+    ipv4.ignore-auto-dns no \
+    ipv6.method auto
+/usr/bin/nmcli connection up "$connection"
+/usr/bin/logger -t rpi-vpn-network 'activated emergency eth0 DHCP rollback'

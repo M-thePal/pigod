@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+
+zip_file=${1:-/tmp/surfshark-configurations.zip}
+catalog_file=${2:-/tmp/surfshark-clusters.json}
+auth_file=${3:-/tmp/phase-a-openvpn-auth}
+base=/etc/rpi-vpn/profiles
+
+umask 077
+install -d -o root -g root -m 0700 "$base" "$base/openvpn" "$base/openvpn/tcp" "$base/wireguard"
+find "$base/openvpn/tcp" -maxdepth 1 -type f -name '*_tcp.ovpn' -delete
+unzip -jqo "$zip_file" '*_tcp.ovpn' -d "$base/openvpn/tcp"
+chmod 0600 "$base/openvpn/tcp"/*_tcp.ovpn
+install -o root -g root -m 0600 "$catalog_file" "$base/surfshark-clusters.json"
+install -o root -g root -m 0600 "$auth_file" "$base/openvpn/auth.txt"
+
+printf '%s\n' 'at-vie.prod.surfshark.com' >"$base/wireguard/selected"
+printf '%s\n' 'at-vie.prod.surfshark.com_tcp.ovpn' >"$base/openvpn/selected"
+printf '%s\n' 'at-vie.prod.surfshark.com' >"$base/ikev2-selected"
+chmod 0600 "$base/wireguard/selected" "$base/openvpn/selected" "$base/ikev2-selected"
+
+printf 'wireguard_clusters=%s\n' "$(jq '[.[] | select(.connectionName and .pubKey)] | length' "$base/surfshark-clusters.json")"
+printf 'ikev2_clusters=%s\n' "$(jq '[.[] | select(.connectionName)] | length' "$base/surfshark-clusters.json")"
+printf 'openvpn_tcp_profiles=%s\n' "$(find "$base/openvpn/tcp" -maxdepth 1 -type f -name '*_tcp.ovpn' | wc -l)"

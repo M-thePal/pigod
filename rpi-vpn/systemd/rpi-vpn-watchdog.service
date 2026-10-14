@@ -1,0 +1,44 @@
+[Unit]
+Description=Raspberry Pi multi-protocol VPN supervisor
+Wants=network-online.target rpi-vpn-gateway.service strongswan.service
+After=network-online.target NetworkManager.service strongswan.service rpi-vpn-gateway.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=all
+WatchdogSec=120s
+ExecStart=/usr/local/libexec/rpi-vpn/watchdog
+ExecStopPost=-/usr/bin/systemctl stop rpi-vpn-openvpn.service
+ExecStopPost=-/usr/bin/wg-quick down wg0
+ExecStopPost=-/usr/sbin/swanctl --terminate --ike surfshark-ikev2 --timeout 10s
+ExecStopPost=-/usr/local/libexec/rpi-vpn/config-gateway-nat down
+ExecStopPost=-/usr/local/libexec/rpi-vpn/config-runtime-dns direct
+Restart=always
+RestartSec=5s
+TimeoutStopSec=25s
+UMask=0077
+StateDirectory=rpi-vpn
+StateDirectoryMode=0700
+Nice=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/etc/resolv.conf /etc/swanctl/conf.d /var/lib/rpi-vpn /run/rpi-vpn
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+MemoryMax=64M
+TasksMax=48
+StandardOutput=null
+StandardError=journal
+SyslogIdentifier=rpi-vpn-watchdog
+
+[Install]
+WantedBy=multi-user.target

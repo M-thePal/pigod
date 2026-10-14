@@ -1,0 +1,138 @@
+#!/bin/sh
+set -eu
+
+base=/etc/rpi-vpn/profiles
+catalog=$base/surfshark-clusters.json
+protocol=${1:-}
+action=${2:-}
+value=${3:-}
+
+usage() {
+    echo 'Usage: rpi-vpn-profile PROTOCOL list [SEARCH] | select HOSTNAME' >&2
+    echo 'Protocols: wireguard, ikev2, openvpn-tcp' >&2
+    exit 2
+}
+
+list_catalog() {
+    search=${1:-}
+    jq -r --arg q "$search" '
+        .[]
+        | select(.connectionName)
+        | select(($q == "") or (((.country + " " + .location + " " + .connectionName) | ascii_downcase) | contains($q | ascii_downcase)))
+        | [.country, .location, .connectionName, (.load | tostring)]
+        | @tsv
+    ' "$catalog"
+}
+
+resolve_hosts() {
+    /usr/local/libexec/rpi-vpn/resolve-doh-a "$1"
+}
+
+case "$protocol:$action" in
+    wireguard:list|ikev2:list)
+        list_catalog "$value"
+        ;;
+    openvpn-tcp:list)
+        find "$base/openvpn/tcp" -maxdepth 1 -type f -name '*_tcp.ovpn' -printf '%f\n' |
+            sort | grep -i -- "$value" || [ -z "$value" ]
+        ;;
+    wireguard:select)
+        [ -n "$value" ] || usage
+        public_key=$(jq -r --arg h "$value" '.[] | select(.connectionName == $h) | .pubKey' "$catalog" | head -n1)
+        [ -n "$public_key" ] && [ "$public_key" != null ] || {
+            echo "Unknown WireGuard server: $value" >&2
+            exit 1
+        }
+        private_key=$(cat "$base/wireguard/private.key")
+        tmp=/etc/wireguard/wg0.conf.new
+        umask 077
+        {
+            echo '[Interface]'
+            echo 'Address = 10.14.0.2/16'
+            echo "PrivateKey = $private_key"
+            echo 'MTU = 1280'
+            echo 'Table = off'
+            echo
+            echo '[Peer]'
+            echo "PublicKey = $public_key"
+            echo 'AllowedIPs = 0.0.0.0/0'
+            echo "Endpoint = $value:51820"
+            echo 'PersistentKeepalive = 25'
+        } >"$tmp"
+        chmod 0600 "$tmp"
+        mv "$tmp" /etc/wireguard/wg0.conf
+        printf '%s\n' "$value" >"$base/wireguard/selected"
+        chmod 0600 "$base/wireguard/selected"
+        ;;
+    openvpn-tcp:select)
+        [ -n "$value" ] || usage
+        case "$value" in
+            *_tcp.ovpn) profile=$value ;;
+            *) profile=${value}_tcp.ovpn ;;
+        esac
+        [ -f "$base/openvpn/tcp/$profile" ] || {
+            echo "Unknown OpenVPN TCP profile: $value" >&2
+            exit 1
+        }
+        tmp=$base/openvpn/active.conf.new
+        umask 077
+        {
+            echo "config $base/openvpn/tcp/$profile"
+            echo "auth-user-pass $base/openvpn/auth.txt"
+            echo 'auth-nocache'
+            echo 'route-nopull'
+            echo 'pull-filter ignore redirect-gateway'
+            echo 'dev tun0'
+            echo 'dev-type tun'
+        } >"$tmp"
+        chmod 0600 "$tmp"
+        mv "$tmp" "$base/openvpn/active.conf"
+        printf '%s\n' "$profile" >"$base/openvpn/selected"
+        chmod 0600 "$base/openvpn/selected"
+        ;;
+    ikev2:select)
+        [ -n "$value" ] || usage
+        jq -e --arg h "$value" '.[] | select(.connectionName == $h)' "$catalog" >/dev/null || {
+            echo "Unknown IKEv2 server: $value" >&2
+            exit 1
+        }
+        endpoints=$(resolve_hosts "$value")
+        endpoint_ip=$(printf '%s\n' "$endpoints" | head -n1)
+        [ -n "$endpoint_ip" ] || {
+            echo "Cannot resolve IKEv2 server: $value" >&2
+            exit 1
+        }
+        eap_id=$(awk -F= '/^[[:space:]]*eap_id[[:space:]]*=/ {gsub(/[[:space:]]/, "", $2); print $2; exit}' /etc/swanctl/conf.d/20-surfshark-ikev2.conf)
+        [ -n "$eap_id" ] || {
+            echo 'Cannot preserve the IKEv2 service identity' >&2
+            exit 1
+        }
+        tmp=/etc/swanctl/conf.d/20-surfshark-ikev2.conf.new
+        umask 077
+        sed -e "s/remote_addrs = .*/remote_addrs = $endpoint_ip/" \
+            -e "s/id = .*prod\.surfshark\.com/id = $value/" \
+            /etc/swanctl/conf.d/20-surfshark-ikev2.conf >"$tmp"
+        chmod 0600 "$tmp"
+        mv "$tmp" /etc/swanctl/conf.d/20-surfshark-ikev2.conf
+        install -d -o root -g root -m 0700 /var/lib/rpi-vpn
+        {
+            printf '%s\n' "$value"
+            printf '%s\n' "$endpoints"
+        } >/var/lib/rpi-vpn/ikev2-endpoints.new
+        chmod 0600 /var/lib/rpi-vpn/ikev2-endpoints.new
+        mv /var/lib/rpi-vpn/ikev2-endpoints.new /var/lib/rpi-vpn/ikev2-endpoints
+        install -d -o root -g root -m 0700 /run/rpi-vpn
+        printf '0\n' >/run/rpi-vpn/ikev2-endpoint-cursor.new
+        chmod 0600 /run/rpi-vpn/ikev2-endpoint-cursor.new
+        mv /run/rpi-vpn/ikev2-endpoint-cursor.new /run/rpi-vpn/ikev2-endpoint-cursor
+        printf '%s\n' "$value" >"$base/ikev2-selected"
+        chmod 0600 "$base/ikev2-selected"
+        ;;
+    *)
+        usage
+        ;;
+esac
+
+if [ "$action" = select ]; then
+    echo "$protocol selected: $value"
+fi

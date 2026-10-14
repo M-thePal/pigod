@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+
+key_dir=/etc/rpi-vpn/profiles/wireguard
+private_key="$key_dir/private.key"
+public_key="$key_dir/public.key"
+
+umask 077
+/usr/bin/install -d -o root -g root -m 0700 "$key_dir"
+
+if [ ! -s "$private_key" ]; then
+    /usr/bin/wg genkey >"$private_key"
+    /usr/bin/chown root:root "$private_key"
+    /usr/bin/chmod 0600 "$private_key"
+fi
+
+/usr/bin/wg pubkey <"$private_key" >"$public_key"
+/usr/bin/chown root:root "$public_key"
+/usr/bin/chmod 0600 "$public_key"
+
+cat "$public_key"

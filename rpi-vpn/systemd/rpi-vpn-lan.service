@@ -1,0 +1,36 @@
+[Unit]
+Description=Raspberry Pi VPN gateway LAN DHCP and DNS
+Wants=network-online.target
+Requires=rpi-vpn-network.service rpi-vpn-gateway.service
+After=network-online.target NetworkManager.service rpi-vpn-network.service nftables.service rpi-vpn-gateway.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStartPre=/usr/local/libexec/rpi-vpn/wait-ethernet-address 90
+ExecStartPre=/usr/sbin/dnsmasq --test --conf-file=/etc/rpi-vpn/dnsmasq.conf
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/rpi-vpn/dnsmasq.conf
+Restart=always
+RestartSec=5s
+TimeoutStopSec=10s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK AF_PACKET
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_ADMIN CAP_NET_RAW CAP_SETGID CAP_SETUID CAP_CHOWN
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN CAP_NET_RAW CAP_SETGID CAP_SETUID CAP_CHOWN
+ReadWritePaths=/var/lib/rpi-vpn
+MemoryMax=48M
+TasksMax=32
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rpi-vpn-lan
+
+[Install]
+WantedBy=multi-user.target

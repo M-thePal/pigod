@@ -1,0 +1,29 @@
+#!/bin/sh
+# Records the latest isolated test result of one Surfshark IKEv2 server in
+# /var/lib/rpi-vpn/server-health.tsv (one line per host, replaced in place):
+#   HOST <TAB> VERDICT <TAB> IP <TAB> KB/s <TAB> EPOCH
+# VERDICT: WORKS | BLOCKED_DATA | IKE_FAILED | NO_ANSWER | NO_DNS
+#
+# Usage: record-server-health HOST VERDICT [IP] [KBPS]
+set -eu
+file=/var/lib/rpi-vpn/server-health.tsv
+host=${1:-}
+verdict=${2:-}
+ip=${3:--}
+kbps=${4:--}
+
+echo "$host" | grep -Eq '^[a-z0-9-]+\.prod\.surfshark\.com$' || { echo 'invalid hostname' >&2; exit 2; }
+case "$verdict" in WORKS|BLOCKED_DATA|IKE_FAILED|NO_ANSWER|NO_DNS) ;; *) echo 'invalid verdict' >&2; exit 2 ;; esac
+case "$ip" in *[!0-9.-]*) ip=- ;; esac
+case "$kbps" in ''|*[!0-9]*) kbps=- ;; esac
+
+umask 077
+install -d -o root -g root -m 0700 /var/lib/rpi-vpn
+exec 8>"$file.lock"
+flock -w 10 8
+touch "$file"
+{
+    awk -F '\t' -v h="$host" '$1 != h' "$file"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$host" "$verdict" "$ip" "$kbps" "$(date +%s)"
+} >"$file.new"
+mv "$file.new" "$file"

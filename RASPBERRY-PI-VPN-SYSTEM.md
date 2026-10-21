@@ -229,7 +229,9 @@ Resource limits keep the appliance lightweight: watchdog/OpenVPN 64 MiB, LAN DNS
 
 URL: `http://pi.local:9090/`
 
-The dashboard is LAN-only, dark-mode, English-only, and served as a prebuilt static React/Vite frontend directly from a small Fastify backend. NestJS was removed because the current API is compact and did not benefit enough from its dependency-injection/module layer. Fastify now owns the routes, security hooks, static files, error handling, and HTTP server; the small `ws` package handles WebSocket upgrades and clients. It uses WebSockets every five seconds for status and logs, with a low-frequency HTTP fallback. The backend runs as unprivileged user/group `rpi-vpn-ui`; its only privileged operations pass through a tightly scoped sudo command.
+The dashboard is LAN-only, English-only, and follows the device's light/dark setting. Since 2026-10-22 the frontend is three dependency-free files (`index.html`, `app.css`, `app.js`) with no build step; their source is `rpi-vpn/dashboard/public/` in the git repo and they are served as-is. The old React/Vite bundle and its `~/Documents/...` source tree are retired. A small Fastify backend owns the routes, security hooks, static files, error handling, and HTTP server; the `ws` package handles WebSocket upgrades. WebSockets push status and logs every five seconds (one shared status run per 4 s for all clients); the page falls back to HTTP polling and shows Live/Offline by data freshness.
+
+UI structure: connection state (Protected / Temporarily direct / Connecting / Unstable …) with public IP, tunnel IP, latency and uptime; one route list grouped as personal server (VLESS), Surfshark (IKEv2, OpenVPN TCP, WireGuard) and Direct, where tapping a route opens a single confirm sheet (Surfshark routes pick their location there); progress banner for switches and for a running failover search; Iran smart routing; Pi resources; network throughput; filterable activity log. For IKEv2 the location sheet lists the failover servers in order with each server's latest isolated test result, a per-server Test button and Test all. The backend runs as unprivileged user/group `rpi-vpn-ui`; its only privileged operations pass through a tightly scoped sudo command.
 
 Runtime web dependencies are intentionally limited to `fastify`, `@fastify/static`, and `ws`. The runtime lockfile is deployed with the application and audited separately from development tooling.
 
@@ -253,10 +255,13 @@ API surface:
 | `GET /healthz` | Unauthenticated process health check. |
 | `GET /api/status` | Mode, tunnel, public IP, Pi resources, routing, and traffic counters. |
 | `GET /api/countries` | Installed Surfshark location catalog and protocol support. |
-| `GET /api/logs?limit=80` | Bounded VPN/routing journal events. |
+| `GET /api/health` | IKEv2 failover order, latest isolated test result per server, last-good server, and running failover-search progress. |
+| `GET /api/logs?limit=80` | Bounded VPN/routing/failover journal events (ANSI colour stripped). |
 | `POST /api/actions/mode` | Transactional protocol/direct-mode switch. |
 | `POST /api/actions/restart` | Restart and revalidate current mode. |
 | `POST /api/actions/country` | Transactional active-protocol server switch. |
+| `POST /api/actions/apply` | Protocol and server switched together (server ignored for `vless`/`direct`). |
+| `POST /api/actions/test` | Tests one IKEv2 server in the isolated namespace (`ike-probe` + `ike-netns-test`) without touching the live tunnel or the selection; records and returns the verdict. Runs as a transient `rpi-vpn-server-test-*` unit because the dashboard's sandbox (inherited through sudo) makes the namespace test impossible. A test that cannot run returns an error instead of a verdict. |
 | `POST /api/actions/smart-routing` | Enable/disable Iran bypass. |
 | `POST /api/actions/password` | Validate and atomically replace the Basic Auth password. |
 | `WS /ws` | Authenticated live status and log stream. |
@@ -283,6 +288,8 @@ The dashboard must never become a dependency of the network layer.
 - `/var/lib/rpi-vpn/last-diagnostics.txt` — most recent bounded diagnostic capture.
 - `/var/lib/rpi-vpn/resolv.direct` — direct/ISP resolver baseline.
 - `/var/lib/rpi-vpn/ikev2-endpoints` — selected IKEv2 hostname and rotating pool of learned public endpoints.
+- `/var/lib/rpi-vpn/server-health.tsv` — latest isolated test per IKEv2 server (`HOST VERDICT IP KB/s EPOCH`), written by `record-server-health` from the failover search and dashboard tests; seeded once from the 2026-10-14 scan (`rpi-vpn/etc/server-health.seed.tsv`).
+- `/var/lib/rpi-vpn/backups/2026-10-21-vless-mode/`, `/var/lib/rpi-vpn/backups/2026-10-22-dashboard-redesign/` — pre-change copies of replaced scripts and dashboard files.
 - `/var/lib/rpi-vpn/dnsmasq.leases` — active DHCP leases.
 - `/usr/local/libexec/rpi-vpn/` — privileged implementation helpers.
 - `/usr/local/libexec/rpi-vpn/network-static` — creates and activates persistent `rpi-vpn-eth0`.
@@ -310,21 +317,10 @@ The dashboard must never become a dependency of the network layer.
 ### Canonical development source on the owner's Mac
 
 ```text
-/Users/matin/Documents/Codex/2026-08-02/lk/work/rpi-vpn-dashboard
+~/dev/personal/pigod   (git)
 ```
 
-Important source files:
-
-- `app/page.tsx` — dashboard UI and client actions.
-- `app/globals.css` — complete dashboard styling.
-- `server/main.ts` — direct Fastify API, Basic Auth, static serving, and WebSockets.
-- `client/vite.config.ts` — Pi frontend build output.
-- `server/runtime-package.json` — minimal Pi runtime dependencies.
-- `deploy/` — generated deployable runtime.
-- `SYSTEM-HANDBOOK.md` — canonical handbook; update after every change.
-- Parent `work/` directory — installation helpers, systemd units, nftables configs, and SSH/SCP helper scripts used during rollout.
-
-The README in the dashboard starter is generic and is not the system source of truth; this handbook is.
+Everything installed on the Pi has its source in `rpi-vpn/`: `libexec/`, `sbin/`, `systemd/`, `etc/`, and `dashboard/` (`server.mjs` plus `public/index.html`, `app.css`, `app.js`). Dashboard changes are deployed by copying those files; there is no build step. The older `~/Documents/Codex/2026-08-02/lk/work/rpi-vpn-dashboard` React tree is obsolete and must not be rebuilt over the deployed files.
 
 ## 11. Safe operations
 
@@ -500,3 +496,5 @@ After every deployment or system change:
 | 2026-10-14 | `rp_filter` set to 0 on all interfaces. Loose mode dropped every direct-path reply (fwmark 0x495241: DoH, IKE probes) while table 220 held only its fail-closed `unreachable` default, which broke reconnects after any outage. | `TcpExtIPReversePathFilter` stopped increasing during reconnects; IKEv2 reconnect 8–9 s. |
 | 2026-10-14 | New watchdog: 5 s receive-counter health with active probe only when idle (two failures → recovery); 2 s `ike-probe` IKE_SA_INIT filter drops blackholed endpoints; data must flow before forwarding is armed; on failure the LAN gets temporary Direct while `rpi-vpn-failover-search.service` verifies the selected server then `/etc/rpi-vpn/fallback-locations` in an isolated netns (`ike-netns-test`); retries every 3 min; desired mode is never rewritten. `rpi-vpn-mode` sets `/run/rpi-vpn/strict-selection` (5 min max) so requested switches are not replaced by failover. `resolve-doh-a` supports `RPI_VPN_DIRECT=1`. Source of truth: `~/dev/personal/pigod` on the owner's Mac (git). | Simulated blackhole of the live endpoint: detected +15 s, temporary Direct +37 s, reconnected to a verified Albania endpoint +80 s. |
 | 2026-10-21 | Added `vless` mode for the owner's VLESS + Reality server `riven` (`5.61.28.229:443`): `rpi-vpn-vless` importer, `rpi-vpn-vless.service` (sing-box TUN `vless0`, no auto-route), watchdog/NAT/DNS (`config-runtime-dns public`)/mode-switch support, dashboard API and a VLESS protocol card patched into the deployed UI bundle (`assets/index-vless1.js`). | Deployed to papi with sing-box 1.14.3 (release SHA-256 verified); backups in `/var/lib/rpi-vpn/backups/2026-10-21-vless-mode/`. `rpi-vpn-mode vless` connected in 10 s; table 220 default `dev vless0`, endpoint rule 70 to main; LAN client egress via riven, 18/18 HTTPS requests OK, ~7.3 Mbit/s download, fresh DNS lookups through the tunnel OK, `time.ir` still direct; dashboard serves `index-vless1.js` and status reports `Personal server / riven`. sing-box logs occasional 15 s outbound timeouts (about 6 in the first 2 minutes). |
+| 2026-10-22 | Dashboard rebuilt from scratch as dependency-free HTML/CSS/JS (source in the repo): single route list with one confirm sheet per change, temporary-failover and failover-search visibility, live progress for switches, phone layout, light/dark. New IKEv2 server health: `record-server-health`, `server-health.tsv` (seeded from the 2026-10-14 scan), failover search records every result, `GET /api/health`, `POST /api/actions/test`. Status adds `activeMode` and per-protocol selections; latency is now HTTP request-to-first-byte over the active path (ping returned 0 through VLESS); logs strip ANSI so sing-box lines are text; WebSocket clients share one status run; sing-box runs with `--disable-color` from its next restart. | Mock-tested at desktop and 375 px widths in light and dark (no horizontal overflow); on papi: dashboard active with 0 restarts, `/healthz` OK, other paths still 401 without auth, health returns 13 failover servers and 142 results, latency 799 ms on VLESS, real isolated test of `al-tia` → WORKS 346 KB/s in 11 s while VLESS stayed connected and all probe namespace/rules were removed. |
+| 2026-10-22 | Fixed panel server tests always reporting "Handshake failed": `ProtectSystem=strict` of `rpi-vpn-dashboard.service` is inherited through sudo, so `ike-netns-test` could not create its lock, `/run/netns` or `/etc/netns` and exited without a verdict, which was recorded as IKE_FAILED. `dashboard-action test` now runs the test via `systemd-run` (like the failover search) and treats a missing verdict as an error. Separately observed: IKEv2 to Albania switched from the panel connected at 00:36, stopped carrying data at 00:39, and all 8 Albania IPs ignored IKE from the Pi until about 01:00 (path filtering, not a gateway fault). | Reproduced inside the dashboard's exact sandbox: Albania IKE_FAILED before, WORKS 334 KB/s after; invalid hostnames rejected; no leftover units or namespaces. Re-tested all 13 failover servers: 7 work (Albania 394 KB/s), London's failure earlier was real (no reply on UDP 4500). |

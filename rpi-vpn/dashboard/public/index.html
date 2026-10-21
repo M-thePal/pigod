@@ -1,16 +1,192 @@
 <!doctype html>
 <html lang="en" dir="ltr">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#080b0f" />
-    <meta name="description" content="Lightweight Raspberry Pi VPN Gateway dashboard" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>Raspberry Pi VPN Gateway</title>
-    <script type="module" crossorigin src="/assets/index-vless1.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-D9RM4Z-c.css">
-  </head>
-  <body>
-    <div id="root"></div>
-  </body>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0b0f14" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f4f6f8" media="(prefers-color-scheme: light)">
+  <title>papi Gateway</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
+        <path d="M32 9 L51 16 V31 C51 43.5 43 52 32 56 C21 52 13 43.5 13 31 V16 Z"/>
+        <path class="tick" d="M23 32.5 L29.5 39 L42 26"/>
+      </svg>
+      <div>
+        <strong>papi</strong>
+        <span>Home VPN gateway</span>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span class="live" id="live" data-on="false"><i></i><span>Connecting…</span></span>
+      <button class="icon-button" id="password-open" type="button" aria-label="Change dashboard password" title="Change password">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 20 3m-3 3 3 3m-6 0 2 2"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="card hero" id="hero" aria-live="polite">
+      <div class="hero-state">
+        <span class="state-dot" id="state-dot"></span>
+        <div>
+          <h1 id="state-title">Loading…</h1>
+          <p id="state-route" class="muted">Reading gateway status</p>
+        </div>
+      </div>
+
+      <div class="banner" id="progress" hidden>
+        <span class="spinner" aria-hidden="true"></span>
+        <div>
+          <strong id="progress-title">Switching…</strong>
+          <span id="progress-detail" class="muted">The gateway verifies the new route and rolls back automatically if it fails.</span>
+        </div>
+        <span class="mono" id="progress-clock">0:00</span>
+      </div>
+
+      <div class="banner warn" id="fallback" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 21h20L12 3Zm0 6v5m0 3v.5"/></svg>
+        <span id="fallback-text"></span>
+      </div>
+
+      <dl class="facts">
+        <div><dt>Public IP</dt><dd class="mono" id="fact-public">—</dd></div>
+        <div><dt>Tunnel IP</dt><dd class="mono" id="fact-tunnel">—</dd></div>
+        <div><dt>Latency</dt><dd class="mono" id="fact-latency">—</dd></div>
+        <div><dt>Up for</dt><dd class="mono" id="fact-since">—</dd></div>
+      </dl>
+
+      <div class="hero-actions">
+        <button class="button" id="reconnect" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></svg>
+          Reconnect
+        </button>
+      </div>
+    </section>
+
+    <section class="card routes" aria-labelledby="routes-title">
+      <div class="card-head">
+        <h2 id="routes-title">Route</h2>
+        <span class="muted small">Where household traffic leaves the house</span>
+      </div>
+      <div class="route-group">
+        <span class="group-label">Personal server</span>
+        <ul class="route-list" id="routes-personal"></ul>
+      </div>
+      <div class="route-group">
+        <span class="group-label">Surfshark</span>
+        <ul class="route-list" id="routes-surfshark"></ul>
+      </div>
+      <div class="route-group">
+        <span class="group-label">No VPN</span>
+        <ul class="route-list" id="routes-none"></ul>
+      </div>
+    </section>
+
+    <aside class="side">
+      <section class="card" aria-labelledby="smart-title">
+        <div class="toggle-row">
+          <div>
+            <h2 id="smart-title">Iran smart routing</h2>
+            <p class="muted small" id="smart-detail">Iranian sites use the ISP directly</p>
+          </div>
+          <button class="switch" id="smart-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="smart-title"><i></i></button>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="system-title">
+        <div class="card-head">
+          <h2 id="system-title">Raspberry Pi</h2>
+          <span class="muted small" id="sys-uptime"></span>
+        </div>
+        <div class="meters">
+          <div class="meter" id="m-cpu"><span>CPU</span><b>—</b><i><u></u></i></div>
+          <div class="meter" id="m-mem"><span>Memory</span><b>—</b><i><u></u></i></div>
+          <div class="meter" id="m-disk"><span>Disk</span><b>—</b><i><u></u></i></div>
+          <div class="meter" id="m-temp"><span>Temperature</span><b>—</b><i><u></u></i></div>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="net-title">
+        <div class="card-head"><h2 id="net-title">Network</h2></div>
+        <dl class="facts compact">
+          <div><dt>Devices</dt><dd class="mono" id="net-clients">—</dd></div>
+          <div><dt>Throughput</dt><dd class="mono" id="net-rate">—</dd></div>
+          <div><dt>Since boot</dt><dd class="mono" id="net-total">—</dd></div>
+        </dl>
+        <p class="muted small">All household traffic through the Pi, both directions.</p>
+      </section>
+    </aside>
+
+    <section class="card activity" aria-labelledby="log-title">
+      <div class="card-head">
+        <h2 id="log-title">Activity</h2>
+        <div class="chips" role="group" aria-label="Filter activity">
+          <button class="chip" type="button" data-filter="all" aria-pressed="true">All</button>
+          <button class="chip" type="button" data-filter="warn" aria-pressed="false">Warnings</button>
+          <button class="chip" type="button" data-filter="error" aria-pressed="false">Errors</button>
+        </div>
+      </div>
+      <ol class="log" id="log"></ol>
+      <p class="muted small empty" id="log-empty" hidden>Nothing to show.</p>
+    </section>
+  </main>
+
+  <dialog class="sheet" id="switch-sheet" aria-labelledby="switch-title">
+    <form method="dialog" class="sheet-body" id="switch-form">
+      <div class="sheet-head">
+        <h2 id="switch-title">Switch route</h2>
+        <button class="icon-button" value="cancel" type="submit" aria-label="Close" formnovalidate>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <p class="muted" id="switch-text"></p>
+      <div class="picker" id="picker" hidden>
+        <label class="search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="picker-search" type="search" placeholder="Search country or city" autocomplete="off" spellcheck="false">
+        </label>
+        <div class="loc-head" id="verified-head" hidden>
+          <span>Verified for failover · tried in this order</span>
+          <button class="button small" id="test-all" type="button">Test all</button>
+        </div>
+        <ul class="locations" id="verified" aria-label="Verified servers"></ul>
+        <div class="loc-head" id="all-head"><span>All locations</span></div>
+        <ul class="locations" id="locations" aria-label="All Surfshark locations"></ul>
+      </div>
+      <p class="form-error" id="switch-error" hidden></p>
+      <div class="sheet-actions">
+        <button class="button ghost" value="cancel" type="submit" formnovalidate>Cancel</button>
+        <button class="button primary" id="switch-confirm" value="confirm" type="submit">Switch</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="sheet" id="password-sheet" aria-labelledby="password-title">
+    <form method="dialog" class="sheet-body" id="password-form">
+      <div class="sheet-head">
+        <h2 id="password-title">Dashboard password</h2>
+        <button class="icon-button" value="cancel" type="submit" aria-label="Close" formnovalidate>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <p class="muted small">12–72 characters: letters, numbers, or <span class="mono">! @ % + _ = . / -</span>. You will sign in again afterwards.</p>
+      <label class="field"><span>New password</span><input id="pw-new" type="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
+      <label class="field"><span>Repeat it</span><input id="pw-repeat" type="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
+      <p class="form-error" id="pw-error" hidden></p>
+      <div class="sheet-actions">
+        <button class="button ghost" value="cancel" type="submit" formnovalidate>Cancel</button>
+        <button class="button primary" id="pw-save" value="confirm" type="submit">Save password</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+</body>
 </html>

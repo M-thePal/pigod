@@ -66,8 +66,16 @@ status_json() {
     [ -n "$temperature" ] || temperature=$(awk '{printf "%.1f",$1/1000}' /sys/class/thermal/thermal_zone0/temp)
     throttled=$(vcgencmd get_throttled 2>/dev/null | cut -d= -f2)
     [ -n "$throttled" ] || throttled=unknown
-    latency=$(ping -4 -c 1 -W 2 1.1.1.1 2>/dev/null | sed -n 's/.*time=\([0-9.]*\).*/\1/p' | cut -d. -f1)
+    # Request-to-first-byte of a tiny HTTP response over the active path. ICMP
+    # and TCP connect time are useless here: proxy tunnels (VLESS) answer both
+    # locally or not at all.
+    latency=$(curl -4so /dev/null --max-time 3 -w '%{time_pretransfer} %{time_starttransfer}' \
+        http://cp.cloudflare.com/generate_204 2>/dev/null | awk '$2 > $1 { printf "%.0f", ($2 - $1) * 1000 }')
     [ -n "$latency" ] || latency=0
+    active_mode=$(cat "$runtime/active-mode" 2>/dev/null || echo none)
+    selected=$(jq -n --arg ikev2 "$(selected_server ikev2)" --arg wireguard "$(selected_server wireguard)" \
+        --arg openvpn "$(selected_server openvpn-tcp)" --arg vless "$(cat "$profiles/vless/selected" 2>/dev/null)" \
+        '{ikev2:$ikev2,wireguard:$wireguard,"openvpn-tcp":$openvpn,vless:$vless}')
     clients=$(awk -v now="$now" '$1 > now {count++} END{print count+0}' /var/lib/rpi-vpn/dnsmasq.leases 2>/dev/null || echo 0)
     rx=$(cat /sys/class/net/eth0/statistics/rx_bytes)
     tx=$(cat /sys/class/net/eth0/statistics/tx_bytes)
@@ -85,7 +93,8 @@ status_json() {
         --argjson cpu "$cpu_percent" --argjson memory "$memory_percent" --argjson disk "$disk_percent" \
         --argjson temp "$temperature" --argjson latency "$latency" --argjson clients "$clients" \
         --argjson rx "$rx" --argjson tx "$tx" --argjson prefixes "$prefixes" \
-        '{mode:$mode,state:$state,fallbackMessage:$fallbackMessage,country:$country,location:$location,server:$server,publicIp:$publicIp,vpnIp:$vpnIp,uptimeSeconds:$uptime,connectedSeconds:$connected,cpuPercent:$cpu,memoryPercent:$memory,diskPercent:$disk,temperatureC:$temp,latencyMs:$latency,throttled:$throttled,smartRouting:$smart,iranPrefixes:$prefixes,iranUpdatedAt:$updated,clients:$clients,rxBytes:$rx,txBytes:$tx}'
+        --arg activeMode "$active_mode" --argjson selected "$selected" \
+        '{mode:$mode,activeMode:$activeMode,selected:$selected,state:$state,fallbackMessage:$fallbackMessage,country:$country,location:$location,server:$server,publicIp:$publicIp,vpnIp:$vpnIp,uptimeSeconds:$uptime,connectedSeconds:$connected,cpuPercent:$cpu,memoryPercent:$memory,diskPercent:$disk,temperatureC:$temp,latencyMs:$latency,throttled:$throttled,smartRouting:$smart,iranPrefixes:$prefixes,iranUpdatedAt:$updated,clients:$clients,rxBytes:$rx,txBytes:$tx}'
 }
 
 countries_json() {
@@ -100,14 +109,76 @@ countries_json() {
 
 logs_json() {
     limit=$1
-    journalctl -u rpi-vpn-watchdog.service -u rpi-vpn-openvpn.service -u rpi-vpn-vless.service -u rpi-vpn-iran-routes.service \
+    journalctl -u rpi-vpn-watchdog.service -u rpi-vpn-openvpn.service -u rpi-vpn-vless.service -u rpi-vpn-failover-search.service -u rpi-vpn-iran-routes.service \
         -n "$limit" --no-pager -o json --output-fields=__REALTIME_TIMESTAMP,SYSLOG_IDENTIFIER,MESSAGE,PRIORITY 2>/dev/null |
-      jq -s 'map({
-        id: (.__REALTIME_TIMESTAMP // "0"),
-        time: (((.__REALTIME_TIMESTAMP // "0") | tonumber / 1000000) | strftime("%H:%M:%S")),
-        level: (if ((.PRIORITY // "6") | tonumber) <= 3 then "error" elif ((.PRIORITY // "6") | tonumber) <= 4 then "warn" else "info" end),
-        source: (.SYSLOG_IDENTIFIER // "system"), message: (.MESSAGE // "")
-      })'
+      jq -s 'map(
+        # journald stores messages with control bytes (ANSI colour) as byte arrays.
+        ((.MESSAGE // "") | (if type == "array" then implode else . end) | gsub("\u001b\\[[0-9;]*m"; "")) as $message
+        | ((.PRIORITY // "6") | tonumber) as $priority
+        | {
+          id: (.__REALTIME_TIMESTAMP // "0"),
+          time: (((.__REALTIME_TIMESTAMP // "0") | tonumber / 1000000) | strftime("%H:%M:%S")),
+          level: (if $priority <= 3 or ($message | test("^(ERROR|FATAL)")) then "error"
+                  elif $priority <= 4 or ($message | test("^WARN")) then "warn" else "info" end),
+          source: (.SYSLOG_IDENTIFIER // "system"), message: $message
+        })'
+}
+
+health_file=/var/lib/rpi-vpn/server-health.tsv
+
+# Latest isolated test result per IKEv2 server, the failover order, and the
+# progress of a running failover search.
+health_json() {
+    order=$(grep -Ev '^[[:space:]]*(#|$)' /etc/rpi-vpn/fallback-locations 2>/dev/null | jq -R . | jq -s .)
+    last_good=$(head -n1 /var/lib/rpi-vpn/ikev2-last-good 2>/dev/null || true)
+    searching=false
+    systemctl is-active --quiet rpi-vpn-failover-search.service && searching=true
+    current=$(cat "$runtime/search-current" 2>/dev/null || true)
+    search_hosts=$(jq -R . "$runtime/search-hosts" 2>/dev/null | jq -s 'map(select(length > 0))' || echo '[]')
+    [ "$searching" = true ] || search_hosts='[]'
+    results=$(jq -R -s '
+        split("\n") | map(select(length > 0) | split("\t") | select(length >= 5) | {
+          key: .[0],
+          value: { verdict: .[1], ip: (if .[2] == "-" then null else .[2] end),
+                   kbps: (.[3] | tonumber? // null), time: (.[4] | tonumber? // 0) }
+        }) | from_entries' "$health_file" 2>/dev/null || echo '{}')
+    jq -n --argjson order "$order" --arg lastGood "$last_good" --argjson searching "$searching" \
+        --arg current "$current" --argjson searchHosts "$search_hosts" --argjson results "$results" \
+        '{failoverOrder:$order, lastGood:$lastGood, searching:$searching,
+          searchCurrent:(if $searching and $current != "" then $current else null end),
+          searchHosts:$searchHosts, results:$results}'
+}
+
+# Tests one IKEv2 server in the isolated namespace without touching the live
+# tunnel or the selection, records the result and prints it as JSON.
+test_server() {
+    host=$1
+    echo "$host" | grep -Eq '^[a-z0-9-]+\.prod\.surfshark\.com$' || { echo 'Invalid hostname' >&2; exit 2; }
+    jq -e --arg host "$host" '.[] | select(.connectionName == $host)' "$catalog" >/dev/null || { echo 'Unknown Surfshark server' >&2; exit 2; }
+    lx=/usr/local/libexec/rpi-vpn
+    verdict=NO_DNS; ip=; kbps=
+    known=
+    if [ "$(head -n1 /var/lib/rpi-vpn/ikev2-last-good 2>/dev/null)" = "$host" ]; then
+        known=$(sed -n 2p /var/lib/rpi-vpn/ikev2-last-good)
+    fi
+    candidates=$(printf '%s\n%s\n' "$known" "$(RPI_VPN_DIRECT=1 "$lx/resolve-doh-a" "$host" 2>/dev/null)" | awk 'NF && !seen[$1]++')
+    if [ -n "$candidates" ]; then
+        verdict=NO_ANSWER
+        # shellcheck disable=SC2086 # one argument per IP
+        ip=$("$lx/ike-probe" $candidates 2>/dev/null | head -n1)
+        if [ -n "$ip" ]; then
+            set -- $("$lx/ike-netns-test" "$ip" "$host" 2>/dev/null | tail -n1)
+            case "${1:-}" in
+                WORKS|BLOCKED_DATA|IKE_FAILED) verdict=$1; kbps=${4:-} ;;
+                # No verdict means the test itself could not run; that says nothing about the server.
+                *) echo 'The isolated test could not run; see the activity log' >&2; exit 1 ;;
+            esac
+        fi
+    fi
+    "$lx/record-server-health" "$host" "$verdict" "${ip:--}" "${kbps:--}"
+    logger -t rpi-vpn-failover "host=$host ip=${ip:--} result=$verdict source=dashboard-test"
+    jq -n --arg host "$host" --arg verdict "$verdict" --arg ip "$ip" --arg kbps "$kbps" \
+        '{host:$host, verdict:$verdict, ip:(if $ip == "" then null else $ip end), kbps:($kbps | tonumber? // null), time:now|floor}'
 }
 
 apply_profile() {
@@ -176,6 +247,17 @@ change_password() {
 case "$command" in
     status) status_json ;;
     countries) countries_json ;;
+    health) health_json ;;
+    test)
+        # The dashboard's sandbox (ProtectSystem=strict etc.) is inherited through
+        # sudo and makes the namespace test fail, so it runs as its own unit,
+        # like rpi-vpn-failover-search.
+        echo "$argument" | grep -Eq '^[a-z0-9-]+\.prod\.surfshark\.com$' || { echo 'Invalid hostname' >&2; exit 2; }
+        systemd-run --wait --pipe --quiet --collect --unit="rpi-vpn-server-test-$$" \
+            -p TimeoutStartSec=170 -p StandardError=journal \
+            /usr/local/libexec/rpi-vpn/dashboard-action test-isolated "$argument"
+        ;;
+    test-isolated) test_server "$argument" ;;
     logs)
         echo "$argument" | grep -Eq '^[0-9]+$' || exit 2
         [ "$argument" -le 200 ] || exit 2

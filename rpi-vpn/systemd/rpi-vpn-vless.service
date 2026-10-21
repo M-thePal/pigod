@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/sing-box run -c /etc/rpi-vpn/profiles/vless/sing-box.json
+ExecStart=/usr/local/bin/sing-box run --disable-color -c /etc/rpi-vpn/profiles/vless/sing-box.json
 Restart=no
 UMask=0077
 NoNewPrivileges=true

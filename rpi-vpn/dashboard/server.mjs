@@ -55,6 +55,13 @@ async function persistDashboardPassword(password) {
 function invalidate() {
   statusCache = void 0;
 }
+// One status run is shared by the HTTP API and every WebSocket client.
+async function cachedStatus() {
+  if (statusCache && statusCache.expires > Date.now()) return statusCache.value;
+  const value = await jsonAction("status");
+  statusCache = { expires: Date.now() + 4e3, value };
+  return value;
+}
 function safeEqual(actual, expected) {
   const a = Buffer.from(actual);
   const b = Buffer.from(expected);
@@ -88,17 +95,21 @@ async function bootstrap() {
     reply.code(statusCode).send(statusCode === 500 ? "The operation failed; the previous configuration was preserved." : message);
   });
   app.get("/healthz", async () => ({ ok: true }));
-  app.get("/api/status", async () => {
-    if (statusCache && statusCache.expires > Date.now()) return statusCache.value;
-    const value = await jsonAction("status");
-    statusCache = { expires: Date.now() + 4e3, value };
-    return value;
-  });
+  app.get("/api/status", () => cachedStatus());
   app.get("/api/countries", async () => {
     if (countryCache && countryCache.expires > Date.now()) return countryCache.value;
     const value = await jsonAction("countries");
     countryCache = { expires: Date.now() + 3e5, value };
     return value;
+  });
+  app.get("/api/health", () => jsonAction("health"));
+  app.post("/api/actions/test", async (request, reply) => {
+    const hostname = request.body?.hostname;
+    if (!hostname || !/^[a-z0-9-]+\.prod\.surfshark\.com$/.test(hostname)) {
+      return reply.code(400).send("Invalid server hostname");
+    }
+    // ike-netns-test may wait up to 120 s for a running failover search.
+    return jsonAction("test", [hostname], 18e4);
   });
   app.get("/api/logs", async (request) => {
     const limit = request.query.limit || "80";
@@ -167,7 +178,7 @@ async function bootstrap() {
     const send = async () => {
       if (socket.readyState !== WebSocket.OPEN) return;
       try {
-        const [status, logs] = await Promise.all([jsonAction("status"), jsonAction("logs", ["80"])]);
+        const [status, logs] = await Promise.all([cachedStatus(), jsonAction("logs", ["80"])]);
         socket.send(JSON.stringify({ type: "status", data: status }));
         socket.send(JSON.stringify({ type: "logs", data: logs }));
       } catch {

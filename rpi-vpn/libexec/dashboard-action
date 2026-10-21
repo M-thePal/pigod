@@ -13,6 +13,7 @@ selected_server() {
         ikev2) cat "$profiles/ikev2-selected" 2>/dev/null || echo at-vie.prod.surfshark.com ;;
         wireguard) cat "$profiles/wireguard/selected" 2>/dev/null || echo at-vie.prod.surfshark.com ;;
         openvpn-tcp) sed 's/_tcp\.ovpn$//' "$profiles/openvpn/selected" 2>/dev/null || echo at-vie.prod.surfshark.com ;;
+        vless) cat "$profiles/vless/server" 2>/dev/null || echo unknown ;;
         direct) echo direct ;;
     esac
 }
@@ -25,6 +26,9 @@ status_json() {
     if [ "$server" = direct ]; then
         country=Direct
         location=ISP
+    elif [ "$mode" = vless ]; then
+        country='Personal server'
+        location=$(cat "$profiles/vless/selected" 2>/dev/null || echo VLESS)
     else
         country=$(jq -r --arg host "$server" '.[] | select(.connectionName == $host) | .country' "$catalog" | head -n1)
         location=$(jq -r --arg host "$server" '.[] | select(.connectionName == $host) | .location' "$catalog" | head -n1)
@@ -47,6 +51,7 @@ status_json() {
         ikev2) vpn_ip=$(ip -4 route show table 220 default | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1);exit}}') ;;
         wireguard) vpn_ip=$(ip -4 -o addr show wg0 2>/dev/null | awk '{split($4,a,"/");print a[1];exit}') ;;
         openvpn-tcp) vpn_ip=$(ip -4 -o addr show tun0 2>/dev/null | awk '{split($4,a,"/");print a[1];exit}') ;;
+        vless) vpn_ip=$(ip -4 -o addr show vless0 2>/dev/null | awk '{split($4,a,"/");print a[1];exit}') ;;
         direct) vpn_ip=192.168.31.82 ;;
     esac
 
@@ -95,7 +100,7 @@ countries_json() {
 
 logs_json() {
     limit=$1
-    journalctl -u rpi-vpn-watchdog.service -u rpi-vpn-openvpn.service -u rpi-vpn-iran-routes.service \
+    journalctl -u rpi-vpn-watchdog.service -u rpi-vpn-openvpn.service -u rpi-vpn-vless.service -u rpi-vpn-iran-routes.service \
         -n "$limit" --no-pager -o json --output-fields=__REALTIME_TIMESTAMP,SYSLOG_IDENTIFIER,MESSAGE,PRIORITY 2>/dev/null |
       jq -s 'map({
         id: (.__REALTIME_TIMESTAMP // "0"),
@@ -109,8 +114,9 @@ apply_profile() {
     mode=$1
     hostname=${2:-}
     case "$mode" in
-        direct)
-            /usr/local/sbin/rpi-vpn-mode direct
+        direct|vless)
+            # No Surfshark server to select for these modes.
+            /usr/local/sbin/rpi-vpn-mode "$mode"
             return
             ;;
         ikev2|wireguard|openvpn-tcp) ;;
@@ -176,7 +182,7 @@ case "$command" in
         logs_json "$argument"
         ;;
     mode)
-        case "$argument" in ikev2|wireguard|openvpn-tcp|direct) ;; *) exit 2 ;; esac
+        case "$argument" in ikev2|wireguard|openvpn-tcp|vless|direct) ;; *) exit 2 ;; esac
         /usr/local/sbin/rpi-vpn-mode "$argument"
         rm -f "$runtime/dashboard-public-ip"
         ;;

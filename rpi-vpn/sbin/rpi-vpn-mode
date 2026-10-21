@@ -21,6 +21,15 @@ cache_endpoint() {
             host=$(sed 's/_tcp\.ovpn$//' /etc/rpi-vpn/profiles/openvpn/selected)
             file=/etc/rpi-vpn/profiles/openvpn/endpoint-ip
             ;;
+        vless)
+            host=$(cat /etc/rpi-vpn/profiles/vless/server 2>/dev/null) || {
+                echo 'No VLESS server imported; run rpi-vpn-vless import' >&2
+                return 1
+            }
+            file=/etc/rpi-vpn/profiles/vless/endpoint-ip
+            # A literal IP needs no lookup.
+            case "$host" in *[!0-9.]*) ;; *) return 0 ;; esac
+            ;;
         *) return 0 ;;
     esac
     endpoint=$(resolve_public "$host")
@@ -60,9 +69,9 @@ case "$new_mode" in
         status
         exit 0
         ;;
-    ikev2|wireguard|openvpn-tcp|direct) ;;
+    ikev2|wireguard|openvpn-tcp|vless|direct) ;;
     *)
-        echo 'Usage: rpi-vpn-mode ikev2|wireguard|openvpn-tcp|direct|status' >&2
+        echo 'Usage: rpi-vpn-mode ikev2|wireguard|openvpn-tcp|vless|direct|status' >&2
         exit 2
         ;;
 esac

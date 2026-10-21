@@ -10,7 +10,7 @@ import { WebSocketServer, WebSocket } from "ws";
 var execute = promisify(execFile);
 var root = path.dirname(fileURLToPath(import.meta.url));
 var publicRoot = path.join(root, "public");
-var allowedModes = /* @__PURE__ */ new Set(["ikev2", "openvpn-tcp", "wireguard", "direct"]);
+var allowedModes = /* @__PURE__ */ new Set(["ikev2", "openvpn-tcp", "wireguard", "vless", "direct"]);
 var statusCache;
 var countryCache;
 var dashboardPassword = "";
@@ -130,7 +130,7 @@ async function bootstrap() {
     const mode = request.body?.mode;
     const hostname = request.body?.hostname || "";
     if (!mode || !allowedModes.has(mode)) return reply.code(400).send("Invalid VPN mode");
-    if (mode !== "direct" && !/^[a-z0-9-]+\.prod\.surfshark\.com$/.test(hostname)) {
+    if (mode !== "direct" && mode !== "vless" && !/^[a-z0-9-]+\.prod\.surfshark\.com$/.test(hostname)) {
       return reply.code(400).send("Select a server for the chosen protocol");
     }
     const output = await action("apply", [mode, hostname], 23e4);

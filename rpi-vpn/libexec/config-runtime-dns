@@ -41,6 +41,22 @@ case "$mode" in
         fi
         publish_dnsmasq_servers 162.252.172.57 149.154.159.92
         ;;
+    public)
+        # Personal (non-Surfshark) tunnels cannot use the Surfshark resolvers.
+        public_file="$runtime/resolv.public"
+        {
+            echo '# Managed by rpi-vpn while a personal VPN is active'
+            echo 'nameserver 1.1.1.1'
+            echo 'nameserver 8.8.8.8'
+            echo 'options timeout:2 attempts:2'
+        } >"$public_file"
+        chmod 0600 "$public_file"
+        if ! cmp -s "$public_file" /etc/resolv.conf; then
+            /usr/bin/cp "$public_file" /etc/resolv.conf
+            chmod 0644 /etc/resolv.conf
+        fi
+        publish_dnsmasq_servers 1.1.1.1 8.8.8.8
+        ;;
     direct)
         direct_file=$state_dir/resolv.direct
         if [ ! -s "$direct_file" ]; then
@@ -55,7 +71,7 @@ case "$mode" in
         publish_dnsmasq_servers "$@"
         ;;
     *)
-        echo 'Usage: config-runtime-dns vpn|direct' >&2
+        echo 'Usage: config-runtime-dns vpn|public|direct' >&2
         exit 2
         ;;
 esac

@@ -2,11 +2,11 @@
 
 > **Maintenance contract:** This file is the handoff and source-of-truth document for the installed gateway. Every change to networking, VPN profiles, routing, DNS/DHCP, services, dashboard code, credentials handling, or deployment must update the **Current state**, **File map**, and **Change log** sections as appropriate. After editing, copy this file to `/home/pi/Desktop/RASPBERRY-PI-VPN-SYSTEM.md` on the Raspberry Pi and verify both copies have the same SHA-256 hash.
 
-Last verified on the Raspberry Pi: **2026-10-14 23:10 +03:30** (papi)
+Last verified on the Raspberry Pi: **2026-10-21 23:50 +03:30** (papi)
 
 ## 1. Purpose and operating model
 
-This Raspberry Pi is an IPv4 VPN gateway for the home LAN. Devices that receive their DHCP lease from the Pi use the Pi as both their default gateway and DNS server. The Pi can send traffic through Surfshark using IKEv2, WireGuard, or OpenVPN TCP, or use the ISP directly. Protocol and Surfshark location can be changed from a lightweight local dashboard.
+This Raspberry Pi is an IPv4 VPN gateway for the home LAN. Devices that receive their DHCP lease from the Pi use the Pi as both their default gateway and DNS server. The Pi can send traffic through Surfshark using IKEv2, WireGuard, or OpenVPN TCP, through the owner's personal VLESS + Reality server (`riven`, via sing-box), or use the ISP directly. Protocol and Surfshark location can be changed from a lightweight local dashboard.
 
 Iran Smart Routing is enabled. Iranian IPv4 destinations bypass the VPN and use the ISP; other Internet traffic uses the selected VPN. The networking layer is independent of the dashboard, so routing and VPN recovery continue if the dashboard is stopped.
 
@@ -21,6 +21,7 @@ Secret files are root-owned and mode `0600`:
 - `/etc/wireguard/wg0.conf` — generated WireGuard configuration.
 - `/etc/rpi-vpn/profiles/wireguard/private.key` — WireGuard private key.
 - `/etc/rpi-vpn/profiles/openvpn/auth.txt` — OpenVPN credentials.
+- `/etc/rpi-vpn/profiles/vless/sing-box.json` — VLESS UUID and Reality key for the personal server. On the Mac the source link is `secrets/vless-riven.url` (gitignored, never commit).
 
 `/home/pi/.codex/auth.json` is owned by `pi`, mode `0600`, and contains reusable ChatGPT account tokens. Treat it like a password: never log, copy into documentation, or include it in backups shared with others.
 
@@ -84,7 +85,7 @@ Interface roles:
 - `wlan0` is reserved for **emergency management only**, not a gateway interface. The earlier runtime-only Wi-Fi profile disappeared after reboot and was not present at last verification. Recreate it only after obtaining the Wi-Fi password from the owner; nftables still prevents DHCP and DNS service on Wi-Fi.
 - `lo` is loopback.
 - IKEv2 installs a dynamic virtual IPv4 address directly on `eth0` while active; IKEv2 mode was active at last verification.
-- WireGuard uses `wg0`; OpenVPN uses `tun0`. These exist only while their protocol is active.
+- WireGuard uses `wg0`; OpenVPN uses `tun0`; VLESS uses the sing-box TUN `vless0` (`172.19.0.1/30`, MTU 1400). These exist only while their protocol is active.
 
 Static Ethernet settings are managed by the persistent NetworkManager connection `rpi-vpn-eth0`:
 
@@ -106,13 +107,13 @@ At the last verification:
 
 | Item | Value |
 | --- | --- |
-| Desired/active mode | `ikev2` / `ikev2` |
+| Desired/active mode | `vless` / `vless` (personal server `riven`) |
 | VPN health | `connected` |
 | Selected IKEv2 location | Armenia — Yerevan |
 | Selected IKEv2 host | `am-evn.prod.surfshark.com` (seven cached public endpoints) |
 | Selected WireGuard host | `at-vie.prod.surfshark.com` |
 | Selected OpenVPN TCP profile | `at-vie.prod.surfshark.com_tcp.ovpn` |
-| Public VPN IP | `92.62.120.132` (dynamic; diagnostic value only) |
+| Public VPN IP | `104.28.214.201` via riven (Cloudflare range; the VPS egresses through WARP) — dynamic, diagnostic only |
 | IKEv2 virtual IP | `10.6.1.172` |
 | Smart Routing | enabled |
 | Iranian IPv4 prefixes | 1,742 |
@@ -156,6 +157,7 @@ The persistent requested mode is `/etc/rpi-vpn/mode`; runtime mode and health ar
 - `ikev2`
 - `wireguard`
 - `openvpn-tcp`
+- `vless` — personal VLESS + Reality server (sing-box TUN `vless0`; no Surfshark location; DNS upstreams `1.1.1.1`/`8.8.8.8` through the tunnel)
 - `direct`
 
 `/usr/local/sbin/rpi-vpn-mode` performs the switch, waits up to 100 seconds for health, and automatically restores the previous mode if a VPN mode fails. Direct is an explicit emergency fail-open choice: it never rolls back to a broken VPN merely because an external reachability probe fails.
@@ -209,6 +211,7 @@ All of the following were enabled and healthy at last verification unless marked
 | `rpi-vpn-gateway.service` | Arms fail-closed nftables forwarding and enables IPv4 forwarding. |
 | `rpi-vpn-watchdog.service` | Multi-protocol connection supervisor and automatic reconnect. |
 | `rpi-vpn-openvpn.service` | On-demand OpenVPN TCP process started only in that mode. |
+| `rpi-vpn-vless.service` | On-demand sing-box VLESS Reality client (`/usr/local/bin/sing-box`) started only in `vless` mode. |
 | `rpi-vpn-lan.service` | Ethernet-only dnsmasq DHCP/DNS. |
 | `rpi-vpn-iran-routes.service` | Validates, caches, and applies RIPE Iranian IPv4 ranges. |
 | `rpi-vpn-iran-routes.timer` | Daily persistent Iran-range refresh. |
@@ -287,6 +290,8 @@ The dashboard must never become a dependency of the network layer.
 - `/usr/local/libexec/rpi-vpn/wait-ethernet-address` — bounded boot wait used by dependent services.
 - `/usr/local/sbin/rpi-vpn-mode` — safe mode switch with rollback.
 - `/usr/local/sbin/rpi-vpn-profile` — list/select Surfshark profiles.
+- `/usr/local/sbin/rpi-vpn-vless` — import a `vless://` Reality link into `/etc/rpi-vpn/profiles/vless/` (`sing-box.json`, `selected`, `server`).
+- `/usr/local/bin/sing-box` — sing-box binary (linux-arm64 release) used by `rpi-vpn-vless.service`.
 - `/home/pi/.local/bin/codex` — owner-installed Codex CLI.
 - `/usr/local/bin/codex` — system PATH symlink to the owner-installed CLI for SSH App Server sessions.
 - `/home/pi/.codex/` — Codex state and account authentication; protect `auth.json` as a credential.
@@ -355,6 +360,7 @@ sudo less /var/lib/rpi-vpn/last-diagnostics.txt
 sudo /usr/local/sbin/rpi-vpn-mode ikev2
 sudo /usr/local/sbin/rpi-vpn-mode wireguard
 sudo /usr/local/sbin/rpi-vpn-mode openvpn-tcp
+sudo /usr/local/sbin/rpi-vpn-mode vless
 sudo /usr/local/sbin/rpi-vpn-mode direct
 sudo /usr/local/sbin/rpi-vpn-mode "$(sudo cat /etc/rpi-vpn/mode)"
 ```
@@ -371,6 +377,15 @@ sudo /usr/local/sbin/rpi-vpn-profile ikev2 select HOST.prod.surfshark.com
 ```
 
 After a CLI profile selection, reapply the corresponding mode and verify health. The dashboard country action is safer because it backs up and rolls back all affected selections/configurations.
+
+### Personal VLESS server
+
+```bash
+sudo /usr/local/sbin/rpi-vpn-vless import "$(cat /tmp/vless.url)"   # then delete /tmp/vless.url
+sudo /usr/local/sbin/rpi-vpn-vless show
+```
+
+Only `type=tcp` + `security=reality` links are accepted. VLESS has no automatic failover search: after three failed reconnects the LAN gets temporary Direct and the server is retried every 3 minutes, as for WireGuard/OpenVPN.
 
 ### Smart Routing
 
@@ -454,6 +469,7 @@ After every deployment or system change:
 - Dashboard authentication is LAN-only HTTP Basic Auth, not hashed session authentication. This is acceptable only while access remains on the trusted LAN with no port-forward.
 - WireGuard depends on UDP reachability and may be less reliable on the current ISP/network; IKEv2 is the preferred VPN mode and OpenVPN TCP is the restricted-network fallback.
 - The dashboard displays bounded live logs but does not yet offer every originally proposed diagnostic/update control.
+- VLESS mode needs the `sing-box` binary installed on the Pi; Debian does not package it, so it is copied from the official SagerNet release.
 - `/api/status` public-IP detection depends on `api.ipify.org` and may retain a 30-second cache during transient outages.
 - The old `:8080` URL does not redirect; use `:9090`.
 - Linux SSH hosts are controlled through a connected macOS/Windows ChatGPT desktop app; the Pi itself cannot act as the mobile Remote desktop host. The desktop host must remain online and able to reach the Pi.
@@ -483,3 +499,4 @@ After every deployment or system change:
 | 2026-10-14 | dnsmasq: `use-stale-cache=86400`, `cache-size=10000`, `all-servers` (was `strict-order`). | Uncached lookups 400–700 ms → ~30 ms; cached ~2 ms. |
 | 2026-10-14 | `rp_filter` set to 0 on all interfaces. Loose mode dropped every direct-path reply (fwmark 0x495241: DoH, IKE probes) while table 220 held only its fail-closed `unreachable` default, which broke reconnects after any outage. | `TcpExtIPReversePathFilter` stopped increasing during reconnects; IKEv2 reconnect 8–9 s. |
 | 2026-10-14 | New watchdog: 5 s receive-counter health with active probe only when idle (two failures → recovery); 2 s `ike-probe` IKE_SA_INIT filter drops blackholed endpoints; data must flow before forwarding is armed; on failure the LAN gets temporary Direct while `rpi-vpn-failover-search.service` verifies the selected server then `/etc/rpi-vpn/fallback-locations` in an isolated netns (`ike-netns-test`); retries every 3 min; desired mode is never rewritten. `rpi-vpn-mode` sets `/run/rpi-vpn/strict-selection` (5 min max) so requested switches are not replaced by failover. `resolve-doh-a` supports `RPI_VPN_DIRECT=1`. Source of truth: `~/dev/personal/pigod` on the owner's Mac (git). | Simulated blackhole of the live endpoint: detected +15 s, temporary Direct +37 s, reconnected to a verified Albania endpoint +80 s. |
+| 2026-10-21 | Added `vless` mode for the owner's VLESS + Reality server `riven` (`5.61.28.229:443`): `rpi-vpn-vless` importer, `rpi-vpn-vless.service` (sing-box TUN `vless0`, no auto-route), watchdog/NAT/DNS (`config-runtime-dns public`)/mode-switch support, dashboard API and a VLESS protocol card patched into the deployed UI bundle (`assets/index-vless1.js`). | Deployed to papi with sing-box 1.14.3 (release SHA-256 verified); backups in `/var/lib/rpi-vpn/backups/2026-10-21-vless-mode/`. `rpi-vpn-mode vless` connected in 10 s; table 220 default `dev vless0`, endpoint rule 70 to main; LAN client egress via riven, 18/18 HTTPS requests OK, ~7.3 Mbit/s download, fresh DNS lookups through the tunnel OK, `time.ir` still direct; dashboard serves `index-vless1.js` and status reports `Personal server / riven`. sing-box logs occasional 15 s outbound timeouts (about 6 in the first 2 minutes). |

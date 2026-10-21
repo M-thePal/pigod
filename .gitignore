@@ -2,3 +2,4 @@ backup-oldpi/
 *.env
 backups/
 .DS_Store
+secrets/

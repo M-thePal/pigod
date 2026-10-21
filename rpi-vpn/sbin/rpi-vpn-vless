@@ -1,0 +1,101 @@
+#!/bin/sh
+# Imports a personal (non-Surfshark) VLESS + Reality server for the `vless`
+# mode. The link is turned into a sing-box config with a TUN inbound (vless0)
+# and no auto-routing: the watchdog owns routes, NAT and DNS as for every mode.
+#
+#   rpi-vpn-vless import 'vless://UUID@HOST:PORT?...#NAME'   (or link on stdin)
+#   rpi-vpn-vless show
+set -eu
+
+base=/etc/rpi-vpn/profiles/vless
+config=$base/sing-box.json
+action=${1:-}
+link=${2:-}
+
+usage() {
+    echo "Usage: rpi-vpn-vless import 'vless://...' | show" >&2
+    exit 2
+}
+
+# Percent-decoding for the few characters that appear in query values.
+urldecode() {
+    printf '%s' "$1" | sed -e 's/%2[Ff]/\//g' -e 's/%3[Dd]/=/g' -e 's/%2[Bb]/+/g' -e 's/%3[Aa]/:/g' -e 's/%20/ /g' -e 's/%25/%/g'
+}
+
+param() {
+    printf '%s\n' "$query" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n1
+}
+
+import_link() {
+    [ -n "$link" ] || IFS= read -r link || usage
+    case "$link" in vless://*) ;; *) echo 'Not a vless:// link' >&2; exit 2 ;; esac
+
+    rest=${link#vless://}
+    name=$(urldecode "$(printf '%s' "$rest" | sed -n 's/^[^#]*#//p')")
+    rest=${rest%%#*}
+    query=$(printf '%s' "$rest" | sed -n 's/^[^?]*?//p')
+    authority=${rest%%\?*}
+    uuid=${authority%%@*}
+    hostport=${authority#*@}
+    host=${hostport%:*}
+    port=${hostport##*:}
+
+    security=$(param security)
+    type=$(param type)
+    flow=$(param flow)
+    sni=$(param sni)
+    fp=$(param fp)
+    pbk=$(param pbk)
+    sid=$(param sid)
+
+    [ -n "$name" ] || name=vless
+    printf '%s\n' "$name" | grep -Eq '^[A-Za-z0-9._-]{1,32}$' || { echo 'Invalid profile name' >&2; exit 2; }
+    printf '%s\n' "$uuid" | grep -Eq '^[0-9a-fA-F-]{36}$' || { echo 'Invalid UUID' >&2; exit 2; }
+    printf '%s\n' "$host" | grep -Eq '^[A-Za-z0-9.-]+$' || { echo 'Invalid server host' >&2; exit 2; }
+    printf '%s\n' "$port" | grep -Eq '^[0-9]{1,5}$' || { echo 'Invalid server port' >&2; exit 2; }
+    [ "${type:-tcp}" = tcp ] || { echo "Unsupported transport: $type (only tcp)" >&2; exit 2; }
+    [ "$security" = reality ] || { echo "Unsupported security: $security (only reality)" >&2; exit 2; }
+    [ -n "$pbk" ] && [ -n "$sni" ] || { echo 'Reality link needs pbk and sni' >&2; exit 2; }
+
+    umask 077
+    install -d -o root -g root -m 0700 "$base"
+    jq -n \
+        --arg server "$host" --argjson port "$port" --arg uuid "$uuid" --arg flow "$flow" \
+        --arg sni "$sni" --arg fp "${fp:-chrome}" --arg pbk "$pbk" --arg sid "$sid" '
+    {
+      log: { level: "warn", timestamp: false },
+      inbounds: [{
+        type: "tun", tag: "tun-in", interface_name: "vless0",
+        address: ["172.19.0.1/30"], mtu: 1400,
+        auto_route: false, strict_route: false, stack: "mixed"
+      }],
+      outbounds: [{
+        type: "vless", tag: "proxy", server: $server, server_port: $port,
+        uuid: $uuid, flow: $flow, packet_encoding: "xudp",
+        tls: {
+          enabled: true, server_name: $sni,
+          utls: { enabled: true, fingerprint: $fp },
+          reality: { enabled: true, public_key: $pbk, short_id: $sid }
+        }
+      }],
+      route: { final: "proxy", default_interface: "eth0" }
+    }' >"$config.new"
+    chmod 0600 "$config.new"
+    if command -v sing-box >/dev/null 2>&1; then
+        sing-box check -c "$config.new" || { rm -f "$config.new"; exit 1; }
+    fi
+    mv "$config.new" "$config"
+    printf '%s\n' "$name" >"$base/selected"
+    printf '%s\n' "$host" >"$base/server"
+    chmod 0600 "$base/selected" "$base/server"
+    rm -f "$base/endpoint-ip"
+    echo "vless selected: $name ($host:$port)"
+}
+
+case "$action" in
+    import) import_link ;;
+    show)
+        printf 'name=%s server=%s\n' "$(cat "$base/selected" 2>/dev/null)" "$(cat "$base/server" 2>/dev/null)"
+        ;;
+    *) usage ;;
+esac

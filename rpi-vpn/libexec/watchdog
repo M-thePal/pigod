@@ -104,6 +104,7 @@ selected_host() {
         openvpn-tcp)
             sed 's/_tcp\.ovpn$//' "$profiles/openvpn/selected"
             ;;
+        vless) cat "$profiles/vless/server" ;;
     esac
 }
 
@@ -190,6 +191,7 @@ rx_counter() {
             ;;
         wireguard) cat /sys/class/net/wg0/statistics/rx_bytes 2>/dev/null ;;
         openvpn-tcp) cat /sys/class/net/tun0/statistics/rx_bytes 2>/dev/null ;;
+        vless) cat /sys/class/net/vless0/statistics/rx_bytes 2>/dev/null ;;
     esac
 }
 
@@ -199,6 +201,7 @@ cleanup_protocols() {
     # "No route to host".
     swanctl --terminate --ike surfshark-ikev2 --force --timeout 3s >/dev/null 2>&1 || true
     systemctl stop rpi-vpn-openvpn.service >/dev/null 2>&1 || true
+    systemctl stop rpi-vpn-vless.service >/dev/null 2>&1 || true
     wg-quick down wg0 >/dev/null 2>&1 || true
     gateway down >/dev/null 2>&1 || true
     restore_direct_dns
@@ -292,6 +295,31 @@ connect_openvpn() {
     vpn_probe tun0
 }
 
+# Personal VLESS Reality server (sing-box). The TUN carries no routes of its
+# own; table 220 points at vless0 and the server IP stays on the main table.
+connect_vless() {
+    host=$(selected_host vless)
+    [ -n "$host" ] && [ -s "$profiles/vless/sing-box.json" ] || return 1
+    endpoint=$(cat "$profiles/vless/endpoint-ip" 2>/dev/null || true)
+    case "$host" in *[!0-9.]*) ;; *) endpoint=$host ;; esac
+    [ -n "$endpoint" ] || endpoint=$(resolve_direct "$host" | head -n1)
+    [ -n "$endpoint" ] || return 1
+    gateway endpoint "$endpoint"
+    systemctl start rpi-vpn-vless.service
+    remaining=15
+    while [ "$remaining" -gt 0 ]; do
+        ip link show vless0 >/dev/null 2>&1 && break
+        systemctl is-active --quiet rpi-vpn-vless.service || return 1
+        sleep 1
+        remaining=$((remaining - 1))
+        notify_watchdog
+    done
+    ip link show vless0 >/dev/null 2>&1 || return 1
+    gateway up vless
+    "$libexec/config-runtime-dns" public >/dev/null 2>&1
+    vpn_probe vless0 || { sleep 1; vpn_probe vless0; }
+}
+
 connect_direct() {
     gateway up direct
     restore_direct_dns
@@ -302,6 +330,7 @@ connect_mode() {
         ikev2) connect_ikev2 ;;
         wireguard) connect_wireguard ;;
         openvpn-tcp) connect_openvpn ;;
+        vless) connect_vless ;;
         direct) connect_direct ;;
         *) return 1 ;;
     esac
@@ -325,6 +354,10 @@ active_probe() {
         openvpn-tcp)
             systemctl is-active --quiet rpi-vpn-openvpn.service &&
                 ip link show tun0 >/dev/null 2>&1 && vpn_probe tun0
+            ;;
+        vless)
+            systemctl is-active --quiet rpi-vpn-vless.service &&
+                ip link show vless0 >/dev/null 2>&1 && vpn_probe vless0
             ;;
         *) return 1 ;;
     esac
@@ -427,7 +460,7 @@ if [ ! -s "$direct_resolver" ]; then
 fi
 
 current_mode=$(cat "$mode_file" 2>/dev/null || echo ikev2)
-case "$current_mode" in ikev2|wireguard|openvpn-tcp|direct) ;; *) current_mode=ikev2 ;; esac
+case "$current_mode" in ikev2|wireguard|openvpn-tcp|vless|direct) ;; *) current_mode=ikev2 ;; esac
 set_active "$current_mode"
 rm -f "$fallback_message"
 systemd-notify --ready --status="mode=$current_mode state=starting" 2>/dev/null || true
@@ -505,7 +538,7 @@ while :; do
         done
     fi
 
-    # WireGuard / OpenVPN: brief temporary Direct between live retries.
+    # WireGuard / OpenVPN / VLESS: brief temporary Direct between live retries.
     if [ "$reconnect_attempts" -ge 3 ]; then
         enter_temporary_direct
         set_message "VPN unavailable; temporarily using Direct and retrying $current_mode every 3 minutes."

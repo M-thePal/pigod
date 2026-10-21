@@ -125,6 +125,16 @@ add rule inet rpi_vpn_gateway vpn_lan_return iifname "tun0" oifname "eth0" ct st
 add rule inet rpi_vpn_gateway vpn_snat oifname "tun0" ip saddr 192.168.31.0/24 counter masquerade
 EOF
                 ;;
+            vless)
+                # sing-box terminates TCP locally, so no MSS clamp is needed.
+                ip -4 route replace default dev vless0 table 220
+                ip -4 route add unreachable default metric 32767 table 220 2>/dev/null || true
+                nft -f - <<'EOF'
+add rule inet rpi_vpn_gateway vpn_lan_out oifname "vless0" ct state new,established counter accept
+add rule inet rpi_vpn_gateway vpn_lan_return iifname "vless0" oifname "eth0" ct state established,related counter accept
+add rule inet rpi_vpn_gateway vpn_snat oifname "vless0" ip saddr 192.168.31.0/24 counter masquerade
+EOF
+                ;;
             direct)
                 ip -4 route replace default via 192.168.31.1 dev eth0 src 192.168.31.82 table 220
                 ip -4 route add unreachable default metric 32767 table 220 2>/dev/null || true

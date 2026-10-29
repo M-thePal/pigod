@@ -3,3 +3,5 @@ backup-oldpi/
 backups/
 .DS_Store
 secrets/
+build/
+deploy/vendor/

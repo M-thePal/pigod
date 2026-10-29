@@ -1,0 +1,21 @@
+[Unit]
+Description=pigod gateway agent (tunnels, routing, failover)
+Documentation=file:///usr/local/share/doc/pigod/HANDBOOK.md
+Wants=network-online.target strongswan.service pigod-dns.service
+After=network-online.target NetworkManager.service strongswan.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/local/bin/pigod agent
+Restart=always
+RestartSec=3
+WatchdogSec=240
+TimeoutStopSec=30
+UMask=0077
+# Includes the openvpn / sing-box children.
+MemoryMax=192M
+TasksMax=160
+
+[Install]
+WantedBy=multi-user.target

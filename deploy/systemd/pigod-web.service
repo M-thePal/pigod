@@ -1,0 +1,38 @@
+[Unit]
+Description=pigod dashboard (LAN, port 9090)
+After=network-online.target pigod-agent.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+ExecStart=/usr/local/bin/pigod web :9090
+User=pigod-web
+Group=pigod-web
+SupplementaryGroups=pigod
+StateDirectory=pigod-web
+StateDirectoryMode=0700
+Restart=always
+RestartSec=3
+MemoryMax=64M
+TasksMax=32
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

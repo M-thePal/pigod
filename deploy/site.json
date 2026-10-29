@@ -1,0 +1,34 @@
+{
+  "iface": "eth0",
+  "address": "192.168.1.82",
+  "prefix": 24,
+  "router": "192.168.1.1",
+  "local_nets": [],
+  "direct_dns": [
+    "10.10.10.10",
+    "10.255.255.254"
+  ],
+  "dhcp": {
+    "enabled": true,
+    "start": "192.168.1.100",
+    "end": "192.168.1.199",
+    "lease": "12h"
+  },
+  "web_listen": ":9090",
+  "fallback": [
+    "cz-prg.prod.surfshark.com",
+    "uk-lon.prod.surfshark.com",
+    "ro-buc.prod.surfshark.com",
+    "pl-gdn.prod.surfshark.com",
+    "it-mil.prod.surfshark.com",
+    "be-anr.prod.surfshark.com",
+    "al-tia.prod.surfshark.com",
+    "mk-skp.prod.surfshark.com",
+    "mt-mla.prod.surfshark.com",
+    "ba-sjj.prod.surfshark.com",
+    "de-ber.prod.surfshark.com",
+    "us-clt.prod.surfshark.com",
+    "sg-sng.prod.surfshark.com"
+  ],
+  "ipv6_ra": true
+}

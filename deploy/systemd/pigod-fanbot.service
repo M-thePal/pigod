@@ -1,0 +1,30 @@
+[Unit]
+Description=pigod fan control and Telegram bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/lib/pigod/fanbot.py
+EnvironmentFile=/etc/pigod/fanbot.env
+User=pigod-fan
+Group=pigod-fan
+SupplementaryGroups=gpio
+StateDirectory=pigod-fanbot
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/pigod-fanbot
+Restart=always
+RestartSec=10
+MemoryMax=64M
+TasksMax=32
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

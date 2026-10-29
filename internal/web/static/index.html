@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>pigod</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><img src="/favicon.svg" alt="" width="22" height="22"><span>pigod</span></div>
+  <div class="top-right">
+    <span id="live" class="live off" title="Data freshness"><i></i><b>Offline</b></span>
+    <button id="btn-password" class="ghost small" type="button">Password</button>
+  </div>
+</header>
+
+<main>
+  <section id="hero" class="card hero" data-tone="wait">
+    <div class="hero-head">
+      <div class="shield" aria-hidden="true"></div>
+      <div>
+        <h1 id="hero-title">Loading…</h1>
+        <p id="hero-sub" class="muted"></p>
+      </div>
+    </div>
+    <dl class="stats">
+      <div><dt>Public IP</dt><dd id="st-ip">–</dd></div>
+      <div><dt>Tunnel IP</dt><dd id="st-vip">–</dd></div>
+      <div><dt>Latency</dt><dd id="st-lat">–</dd></div>
+      <div><dt>For</dt><dd id="st-since">–</dd></div>
+    </dl>
+    <div class="hero-actions">
+      <button id="btn-reconnect" class="ghost" type="button">Reconnect</button>
+    </div>
+  </section>
+
+  <div id="banner" class="banner" hidden></div>
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <section class="card">
+    <h2>Route</h2>
+    <div id="routes" class="routes"></div>
+  </section>
+
+  <div class="grid">
+    <section class="card">
+      <div class="row-between">
+        <h2>Iran smart routing</h2>
+        <label class="switch"><input id="smart" type="checkbox"><span></span></label>
+      </div>
+      <p class="muted" id="smart-sub">Iranian sites use the ISP directly; everything else uses the VPN.</p>
+      <p class="small muted" id="smart-meta"></p>
+    </section>
+
+    <section class="card">
+      <h2>Raspberry Pi</h2>
+      <div class="meters" id="pi"></div>
+      <p class="small warn-text" id="pi-warn" hidden></p>
+    </section>
+
+    <section class="card">
+      <h2>Network</h2>
+      <dl class="kv" id="net"></dl>
+      <details class="clients">
+        <summary id="clients-sum">Devices using the gateway</summary>
+        <ul id="clients"></ul>
+      </details>
+    </section>
+
+    <section class="card">
+      <h2>Use this gateway</h2>
+      <p class="muted small">On a phone or computer, set the network to manual and use:</p>
+      <dl class="kv">
+        <div><dt>Router / gateway</dt><dd id="use-gw" class="mono">–</dd></div>
+        <div><dt>DNS</dt><dd id="use-dns" class="mono">–</dd></div>
+        <div><dt>Subnet mask</dt><dd class="mono">255.255.255.0</dd></div>
+      </dl>
+      <p class="muted small" id="use-note"></p>
+    </section>
+  </div>
+
+  <section class="card">
+    <div class="row-between wrap">
+      <h2>Activity</h2>
+      <div class="filters" role="group" aria-label="Log level">
+        <button class="chip active" data-level="all" type="button">All</button>
+        <button class="chip" data-level="warn" type="button">Warnings</button>
+        <button class="chip" data-level="error" type="button">Errors</button>
+      </div>
+    </div>
+    <input id="log-q" class="search" type="search" placeholder="Filter events" autocomplete="off">
+    <ol id="logs" class="logs"></ol>
+  </section>
+</main>
+
+<dialog id="sheet" class="sheet">
+  <form method="dialog" class="sheet-body" id="sheet-form">
+    <div class="row-between">
+      <h2 id="sheet-title">Switch</h2>
+      <button class="ghost small" value="cancel" type="submit" aria-label="Close">✕</button>
+    </div>
+    <p class="muted small" id="sheet-sub"></p>
+    <div id="sheet-locations" hidden>
+      <input id="loc-q" class="search" type="search" placeholder="Search country or city" autocomplete="off">
+      <ul id="loc-list" class="loc-list" role="listbox"></ul>
+    </div>
+    <div id="sheet-failover" hidden>
+      <div class="row-between">
+        <h3>Failover servers</h3>
+        <button id="btn-test-all" class="ghost small" type="button">Test all</button>
+      </div>
+      <p class="muted small">Tried in this order if the selected server stops carrying traffic. Tests run in isolation and never touch the live connection.</p>
+      <ol id="fo-list" class="fo-list"></ol>
+    </div>
+    <p id="sheet-error" class="error" hidden></p>
+    <div class="sheet-actions">
+      <button class="ghost" value="cancel" type="submit">Cancel</button>
+      <button id="sheet-ok" class="primary" type="button">Connect</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="pw" class="sheet">
+  <form class="sheet-body" id="pw-form">
+    <h2>Change password</h2>
+    <label>Current password<input id="pw-cur" type="password" autocomplete="current-password" required></label>
+    <label>New password<input id="pw-new" type="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
+    <label>Repeat new password<input id="pw-rep" type="password" autocomplete="new-password" required></label>
+    <p class="muted small">12–72 characters; letters, digits and symbols (no spaces, quotes, backslash or colon).</p>
+    <p id="pw-error" class="error" hidden></p>
+    <div class="sheet-actions">
+      <button class="ghost" type="button" id="pw-cancel">Cancel</button>
+      <button class="primary" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

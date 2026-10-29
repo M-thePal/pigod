@@ -59,14 +59,20 @@ class Curve:
 
 
 class Fan:
-    """Modes: auto (curve), on (full), off (until a deadline, then auto), manual (fixed duty)."""
+    """Modes: auto (curve), on (full), off (until a deadline, then auto), manual (fixed duty).
 
-    def __init__(self, pin: int, curve: Curve = Curve()):
+    The mode is saved to disk, so a restart (deploy, reboot) keeps an
+    "off for 8 hours" or a manual speed instead of falling back to auto.
+    """
+
+    def __init__(self, pin: int, curve: Curve = Curve(), state_file: Path | None = None):
         self.curve = curve
         self.lock = threading.RLock()
+        self.state_file = state_file
         self.mode = "auto"
         self.manual = 0.0
         self.off_until: datetime | None = None
+        self._load()
         self.temp: float | None = None
         self.smooth: float | None = None
         self.duty = 0.0
@@ -77,6 +83,38 @@ class Fan:
             self.device = PWMOutputDevice(pin, frequency=200, initial_value=0)
         except Exception:  # no GPIO (not a Pi, or pin busy): keep the bot usable
             log.exception("fan GPIO unavailable; running without a fan")
+
+    def _load(self) -> None:
+        if self.state_file is None:
+            return
+        st = read_json(self.state_file, {})
+        mode = st.get("mode", "auto")
+        if mode not in ("auto", "on", "off", "manual"):
+            return
+        until = st.get("off_until")
+        if mode == "off":
+            try:
+                self.off_until = datetime.fromisoformat(until)
+            except (TypeError, ValueError):
+                return
+            if self.off_until <= datetime.now(timezone.utc):
+                self.off_until = None
+                return
+        self.mode = mode
+        self.manual = float(st.get("manual", 0.0))
+        log.info("restored fan mode %s%s", mode, f" until {until}" if self.off_until else "")
+
+    def _save(self) -> None:
+        if self.state_file is None:
+            return
+        try:
+            write_json(self.state_file, {
+                "mode": self.mode,
+                "manual": self.manual,
+                "off_until": self.off_until.isoformat() if self.off_until else None,
+            })
+        except OSError:
+            log.exception("cannot save fan state")
 
     @staticmethod
     def read_temp() -> float:
@@ -103,6 +141,7 @@ class Fan:
     def _apply(self) -> None:
         if self.mode == "off" and self.off_until and datetime.now(timezone.utc) >= self.off_until:
             self.mode, self.off_until = "auto", None
+            self._save()
         if self.mode == "on":
             self._output(self.curve.duty_max)
         elif self.mode == "off":
@@ -139,6 +178,7 @@ class Fan:
                 self.off_until = datetime.now(timezone.utc) + timedelta(hours=8)
             if mode == "manual":
                 self.manual = max(0.0, min(1.0, duty))
+            self._save()
             self._apply()
             return {
                 "on": "Fan on (full speed).",
@@ -368,7 +408,7 @@ def main() -> int:
         log.error("TELEGRAM_BOT_TOKEN is not set")
         return 1
     STATE.mkdir(parents=True, exist_ok=True)
-    fan = Fan(int(os.environ.get("FAN_GPIO", "17")))
+    fan = Fan(int(os.environ.get("FAN_GPIO", "17")), state_file=STATE / "fan-state.json")
     tg = Telegram(token)
     auth = Auth(os.environ.get("FAN_BOT_PASSWORD", ""), STATE / "authorized-chat-ids.json")
     for sig in (signal.SIGTERM, signal.SIGINT):

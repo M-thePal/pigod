@@ -28,6 +28,9 @@ install -m 0755 pigod /usr/local/bin/pigod.new && mv /usr/local/bin/pigod.new /u
 [ -f sing-box ] && { install -m 0755 sing-box /usr/local/bin/sing-box.new && mv /usr/local/bin/sing-box.new /usr/local/bin/sing-box; }
 [ -f libcronet.so ] && install -m 0644 libcronet.so /usr/local/bin/libcronet.so
 [ -f pigod-repath ] && { install -m 0755 pigod-repath /usr/local/bin/pigod-repath.new && mv /usr/local/bin/pigod-repath.new /usr/local/bin/pigod-repath; }
+# Restart the fan bot only when its code changed (its mode survives restarts anyway).
+fanbot_changed=1
+cmp -s fanbot.py /usr/local/lib/pigod/fanbot.py && fanbot_changed=0
 install -m 0644 fanbot.py /usr/local/lib/pigod/fanbot.py
 install -m 0644 pigod.json /etc/pigod/pigod.json
 install -m 0644 dnsmasq.conf /etc/pigod/dnsmasq.conf
@@ -75,5 +78,7 @@ systemctl restart strongswan.service
 systemctl restart pigod-dns.service
 systemctl restart pigod-agent.service
 if [ -s /var/lib/pigod-web/auth.json ]; then systemctl restart pigod-web.service; fi
-if [ -s /etc/pigod/fanbot.env ]; then systemctl restart pigod-fanbot.service; fi
+if [ -s /etc/pigod/fanbot.env ] && { [ "$fanbot_changed" = 1 ] || ! systemctl is-active --quiet pigod-fanbot.service; }; then
+    systemctl restart pigod-fanbot.service
+fi
 echo "pigod installed: $(/usr/local/bin/pigod version)"

@@ -144,7 +144,7 @@ Site settings (address, router, ISP DNS, DHCP, failover order) live in `deploy/s
 
 ## 8. Fan bot
 
-The fan follows the temperature curve: on at 59 °C, off at 57 °C, full speed at 75 °C, 25–100 % duty, smoothed. Telegram commands are `/on`, `/off` (8 hours, then auto), `/auto`, `/speed N` and `/status`, plus the same as keyboard buttons. A chat must send the access password once; authorized chats were carried over from papi. The bot also checks the CEnT-S@HOME calendar every 30 minutes and announces new seats in Persian. Telegram traffic leaves through the VPN like all of the Pi's own traffic, so the bot waits while the Pi is fail-closed or on temporary Direct.
+The fan follows the temperature curve: on at 59 °C, off at 57 °C, full speed at 75 °C, 25–100 % duty, smoothed. Telegram commands are `/on`, `/off` (8 hours, then auto), `/auto`, `/speed N` and `/status`, plus the same as keyboard buttons. The mode (including an "off until" time or a manual speed) is saved in `/var/lib/pigod-fanbot/fan-state.json` and restored after restarts; `install.sh` restarts the bot only when `fanbot.py` changed. A chat must send the access password once; authorized chats were carried over from papi. The bot also checks the CEnT-S@HOME calendar every 30 minutes and announces new seats in Persian. Telegram traffic leaves through the VPN like all of the Pi's own traffic, so the bot waits while the Pi is fail-closed or on temporary Direct.
 
 ## 9. Known limitations (2026-10-29)
 
@@ -186,6 +186,7 @@ RePath is the owner's own protocol (`~/dev/personal/RePath`). `repath/` here is 
 
 | Date | Change | Verification |
 | --- | --- | --- |
+| 2026-10-30 | Fan bot keeps its mode across restarts (deploys had reset "off for 8 h" to auto twice). | Restart test: off, its end time, expiry back to auto and manual speed all restored; live bot restored "off until 10:29". |
 | 2026-10-30 | Exit through the Pi for remote WireGuard peers (`extra_clients`, hub table 199); LAN clients may now reach tunnel servers directly (`endpoints` set). | Simulated mgmt client: egress 150.40.117.60, time.ir 200; SSH from the Mac to the RePath server works. |
 | 2026-10-30 | Remote management: WireGuard hub `mgmt0` on pd-vps (10.99.0.0/24) with this Pi as 10.99.0.2; Mac/phone configs; papi setup script; SSH aliases `pd-vps`, `pi-remote`, `papi-remote`. | Pi handshake with the hub, 50 ms ping; pd-vps reaches the Pi on 22 and 9090; `ssh pi-remote` works through the jump host; chisel/ntfy/ssh on pd-vps still active. |
 | 2026-10-29 | IPv6 on eth0 for RePath, the Pi's own IPv6 limited to the RePath server, client IPv6 refused via a high-preference RA plus a prohibit route. | Mac picks the Pi as its IPv6 router (pref high); client and Pi IPv6 to other hosts refused; RePath opens IPv6 sockets, but the router does not forward IPv6 at all (no reply even at hop 1). |

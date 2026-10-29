@@ -30,5 +30,11 @@
     "us-clt.prod.surfshark.com",
     "sg-sng.prod.surfshark.com"
   ],
-  "ipv6_ra": true
+  "ipv6_ra": true,
+  "extra_clients": [
+    {
+      "iface": "mgmt0",
+      "net": "10.99.0.0/24"
+    }
+  ]
 }

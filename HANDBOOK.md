@@ -154,6 +154,30 @@ The fan follows the temperature curve: on at 59 °C, off at 57 °C, full speed a
 - Emergency Wi-Fi is not configured.
 - Dashboard: HTTP Basic auth on the LAN, no TLS. Never port-forward 9090.
 
+## 9a. Remote management (pd management network)
+
+A WireGuard hub on **pd-vps** (`5.61.28.229`, Iranian VPS, SSH port 2233, alias `pd-vps`) links the Pis and the owner's devices on `10.99.0.0/24`, from anywhere, including during international outages (the hub is domestic):
+
+| Peer | Address |
+| --- | --- |
+| pd-vps (hub, UDP 51820) | 10.99.0.1 |
+| pi-hmd (this Pi) | 10.99.0.2 |
+| papi | 10.99.0.3 (joins with `secrets/mgmt/papi-setup.sh`, run once on papi) |
+| Mac | 10.99.0.10 |
+| phone (Matin-s-A55) | 10.99.0.11 |
+
+- **On the hub:**
+  - `wg-quick@mgmt0` runs the interface, with the key inline in `/etc/wireguard/mgmt0.conf`.
+  - `pd-mgmt-firewall.service` turns on forwarding for mgmt0 only (global `ip_forward` stays 0) and loads table `inet pd_mgmt`: peer-to-peer only, no Internet through the hub. These live in a separate unit because Ubuntu's AppArmor profile for wg-quick blocks sysctl and nft in PostUp.
+  - chisel (443, 9000, 127.0.0.1:2222), ntfy (47801) and sshd (2233) on the same VPS are untouched.
+- **On this Pi:** `wg-quick@mgmt0` (`/etc/wireguard/mgmt0.conf`, keepalive 25 s), independent of pigod: its tunnels never touch `mgmt0`. pd-vps's IP is inside the Iran list, so the Pi reaches it over the ISP even when the VPN is down; rule 90 keeps replies to 10.99.0.0/24 in the main table.
+- **From the Mac:** `ssh pi-remote` / `ssh papi-remote` jump through pd-vps, with no WireGuard app needed. For the dashboard, run `ssh -L 9090:127.0.0.1:9090 pi-remote` and open `http://127.0.0.1:9090`, which keeps the password off the hub, since the hub can see unencrypted traffic. With the WireGuard app (config `secrets/mgmt/mac.conf`, phone: `secrets/mgmt/phone-qr.png`), 10.99.0.x is reachable directly.
+- **Exit through this Pi:** a peer whose profile sends `0.0.0.0/0` (phone profile `pi-hmd-exit`: `secrets/mgmt/phone-exit.conf` / `phone-exit-qr.png`, DNS 10.99.0.2, `::/0` included so IPv6 cannot leak) browses exactly like a device at home: RePath, Iran smart routing, the Pi's DNS. How it works:
+  - On the hub, `Table = off` plus pi-hmd's peer owning `0.0.0.0/0`, and a policy rule `iif mgmt0 lookup 199` (table 199: `default dev mgmt0`). Only traffic arriving on mgmt0 is sent to the Pi; the hub's own routing is untouched.
+  - In pigod, `extra_clients: [{iface: mgmt0, net: 10.99.0.0/24}]` in `site.json` makes mgmt0 a client network everywhere the LAN is one (DNS redirect, marking, forward/NAT rules, dashboard device list, dnsmasq `interface=mgmt0`).
+  - Verified 2026-10-30 with a client simulated on the hub: egress 150.40.117.60 (RePath), time.ir direct with HTTP 200.
+- Keys and configs live in `secrets/mgmt/` on the Mac (git-ignored).
+
 ## 9b. RePath
 
 RePath is the owner's own protocol (`~/dev/personal/RePath`). `repath/` here is a separate Go module, `pigod-repath`, that imports `github.com/RePath-Net/core` through a `replace` to `../../RePath/core`. It reads the `repath://` file, runs `core.Start` and serves the TUN, leaving routing to pigod. The Pi's client is `pi-hmd`, added on production (150.40.117.60) as a user of `repath-bot` with an empty `sent_uri`, so the bot never messages it, and its key is kept in `allow.keys` across the bot's rewrites. Backups on the server: `/var/lib/repath-bot/*.bak-pi-hmd-*`. **79.137.197.209 is staging; do not touch it.**
@@ -162,6 +186,8 @@ RePath is the owner's own protocol (`~/dev/personal/RePath`). `repath/` here is 
 
 | Date | Change | Verification |
 | --- | --- | --- |
+| 2026-10-30 | Exit through the Pi for remote WireGuard peers (`extra_clients`, hub table 199); LAN clients may now reach tunnel servers directly (`endpoints` set). | Simulated mgmt client: egress 150.40.117.60, time.ir 200; SSH from the Mac to the RePath server works. |
+| 2026-10-30 | Remote management: WireGuard hub `mgmt0` on pd-vps (10.99.0.0/24) with this Pi as 10.99.0.2; Mac/phone configs; papi setup script; SSH aliases `pd-vps`, `pi-remote`, `papi-remote`. | Pi handshake with the hub, 50 ms ping; pd-vps reaches the Pi on 22 and 9090; `ssh pi-remote` works through the jump host; chisel/ntfy/ssh on pd-vps still active. |
 | 2026-10-29 | IPv6 on eth0 for RePath, the Pi's own IPv6 limited to the RePath server, client IPv6 refused via a high-preference RA plus a prohibit route. | Mac picks the Pi as its IPv6 router (pref high); client and Pi IPv6 to other hosts refused; RePath opens IPv6 sockets, but the router does not forward IPv6 at all (no reply even at hop 1). |
 | 2026-10-29 | Whole-LAN gateway: DHCP moved from the router to the Pi. RePath added as the top mode (client `pi-hmd` on production) and made the active mode. | Mac got its lease from the Pi and routes through it; RePath connected in 3 s, egress 150.40.117.60, Google and time.ir 200, 1 MB at ~1 MB/s. |
 | 2026-10-29 | Rebuilt from scratch as **pigod** (Go agent + dashboard + ctl, Python fan bot) on the old Pi 3B+ with a fresh Debian 13, for the 192.168.1.0/24 network as an opt-in gateway. Credentials, OpenVPN profiles, Surfshark catalog, Iran list, fan bot chats and dashboard password imported from the 2026-10-21 papi backup. New Telegram bot made for this Pi. | VLESS, IKEv2 and Direct connected; Iran sites direct, other sites through the tunnel; switch rollback; blackhole failover; isolated server test with cleanup; dashboard auth/CSRF/SSE; desktop, 375 px, light and dark; cold reboot came back to VLESS on its own. |

@@ -22,6 +22,7 @@ lines = [
     "# Rendered by pigod deploy. LAN DNS forwarder; upstreams follow the active route.",
     f"interface={site['iface']}",
     "interface=lo",
+] + [f"interface={e['iface']}" for e in site.get("extra_clients", [])] + [
     "except-interface=wlan0",
     f"listen-address=127.0.0.1,{site['address']}",
     "bind-dynamic",

@@ -70,14 +70,14 @@ table inet pigod {
 
 	chain dns_redirect {
 		type nat hook prerouting priority dstnat; policy accept;
-		iifname "{{.If}}" ip saddr {{.LAN}} ip daddr != {{.Addr}} udp dport 53 counter redirect to :53
-		iifname "{{.If}}" ip saddr {{.LAN}} ip daddr != {{.Addr}} tcp dport 53 counter redirect to :53
+		iifname { {{.CIfs}} } ip saddr { {{.CNets}} } fib daddr type != local udp dport 53 counter redirect to :53
+		iifname { {{.CIfs}} } ip saddr { {{.CNets}} } fib daddr type != local tcp dport 53 counter redirect to :53
 	}
 
 	chain input_guard {
 		type filter hook input priority -10; policy accept;
-		iifname != { "{{.If}}", "lo" } udp dport { 53, 67 } drop
-		iifname != { "{{.If}}", "lo" } tcp dport 53 drop
+		iifname != { {{.CIfs}}, "lo" } udp dport { 53, 67 } drop
+		iifname != { {{.CIfs}}, "lo" } tcp dport 53 drop
 		ipsec in reqid != 0 udp dport 53 drop
 		ipsec in reqid != 0 tcp dport 53 drop
 	}
@@ -85,9 +85,9 @@ table inet pigod {
 	chain mark_pre {
 		type filter hook prerouting priority mangle; policy accept;
 		ipsec in reqid != 0 meta mark set 0
-		iifname "{{.If}}" ip saddr {{.LAN}} ip daddr @iran meta mark set {{.IRA}}
-		iifname "{{.If}}" ip saddr {{.LAN}} ip daddr @endpoints meta mark set {{.IRA}}
-		iifname "{{.If}}" ip saddr {{.LAN}} ip daddr != @local meta mark 0 meta mark set {{.RPI}}
+		iifname { {{.CIfs}} } ip saddr { {{.CNets}} } ip daddr @iran meta mark set {{.IRA}}
+		iifname { {{.CIfs}} } ip saddr { {{.CNets}} } ip daddr @endpoints meta mark set {{.IRA}}
+		iifname { {{.CIfs}} } ip saddr { {{.CNets}} } ip daddr != @local meta mark 0 meta mark set {{.RPI}}
 	}
 
 	# The Pi's own IPv6: link-local, multicast, replies and the RePath server only.
@@ -118,13 +118,13 @@ table inet pigod {
 		type filter hook forward priority filter; policy drop;
 		meta nfproto ipv6 counter reject with icmpx type admin-prohibited comment "ipv6-blocked"
 		ct state invalid counter drop
-		iifname "{{.If}}" ip saddr {{.LAN}} ip daddr != @local update @clients { ip saddr }
+		iifname { {{.CIfs}} } ip saddr { {{.CNets}} } ip daddr != @local update @clients { ip saddr }
 		meta mark {{.IRA}} oifname "{{.If}}" tcp flags syn tcp option maxseg size set 1452
 		meta mark {{.IRA}} oifname "{{.If}}" ct state new,established counter accept comment "iran-direct"
-		iifname "{{.If}}" oifname "{{.If}}" ip saddr @iran ip daddr {{.LAN}} ct state established,related counter accept
-		iifname "{{.If}}" oifname "{{.If}}" ip saddr @endpoints ip daddr {{.LAN}} ct state established,related counter accept
-		ip daddr {{.LAN}} counter jump lan_return
-		iifname "{{.If}}" ip saddr {{.LAN}} ip daddr != @local counter jump lan_out
+		iifname "{{.If}}" ip saddr @iran ip daddr { {{.CNets}} } ct state established,related counter accept
+		iifname "{{.If}}" ip saddr @endpoints ip daddr { {{.CNets}} } ct state established,related counter accept
+		ip daddr { {{.CNets}} } counter jump lan_return
+		iifname { {{.CIfs}} } ip saddr { {{.CNets}} } ip daddr != @local counter jump lan_out
 		counter comment "dropped"
 	}
 
@@ -144,9 +144,19 @@ func (g *Gateway) vars() map[string]any {
 		"LAN":    g.cfg.LAN().String(),
 		"Addr":   g.cfg.Address,
 		"Locals": strings.Join(g.cfg.Locals(), ", "),
+		"CNets":  strings.Join(g.cfg.ClientNets(), ", "),
+		"CIfs":   quoteList(g.cfg.ClientIfaces()),
 		"IRA":    fmt.Sprintf("0x%x", netx.MarkDirect),
 		"RPI":    fmt.Sprintf("0x%x", netx.MarkVPN),
 	}
+}
+
+func quoteList(list []string) string {
+	q := make([]string, len(list))
+	for i, s := range list {
+		q[i] = `"` + s + `"`
+	}
+	return strings.Join(q, ", ")
 }
 
 func nft(script string) error {
@@ -326,7 +336,7 @@ func SetProbeRoute(dev string) {
 // (empty for IKEv2 and Direct); vip is the IKEv2 virtual IP.
 func (g *Gateway) Up(mode, dev, vip string) error {
 	v := g.vars()
-	lan, ifn := v["LAN"].(string), g.cfg.Iface
+	lan, ifn := "{ "+v["CNets"].(string)+" }", g.cfg.Iface
 	locals := strings.Join(g.cfg.Locals(), ", ")
 	rpi := v["RPI"].(string)
 	var r []string
@@ -342,7 +352,7 @@ func (g *Gateway) Up(mode, dev, vip string) error {
 			return fmt.Errorf("ikev2 needs a virtual IP")
 		}
 		out := fmt.Sprintf(`oifname "%s" meta mark %s`, ifn, rpi)
-		ret := fmt.Sprintf(`iifname "%s" oifname "%s" ipsec in reqid != 0 ct state established,related`, ifn, ifn)
+		ret := fmt.Sprintf(`iifname "%s" ipsec in reqid != 0 ct state established,related`, ifn)
 		clamp("lan_out", out)
 		add("lan_out", out+" ct state new,established counter accept")
 		clamp("lan_return", ret)
@@ -350,7 +360,7 @@ func (g *Gateway) Up(mode, dev, vip string) error {
 		add("vpn_nat", fmt.Sprintf(`oifname "%s" meta mark %s ip saddr %s ip daddr != { %s } counter snat ip to %s`, ifn, rpi, lan, locals, vip))
 	case config.ModeWireGuard, config.ModeOpenVPN, config.ModeVLESS, config.ModeRePath:
 		out := fmt.Sprintf(`oifname "%s"`, dev)
-		ret := fmt.Sprintf(`iifname "%s" oifname "%s" ct state established,related`, dev, ifn)
+		ret := fmt.Sprintf(`iifname "%s" ct state established,related`, dev)
 		clamp("lan_out", out)
 		add("lan_out", out+" ct state new,established counter accept")
 		clamp("lan_return", ret)
@@ -358,7 +368,7 @@ func (g *Gateway) Up(mode, dev, vip string) error {
 		add("vpn_nat", fmt.Sprintf(`oifname "%s" ip saddr %s counter masquerade`, dev, lan))
 	case config.ModeDirect:
 		add("lan_out", fmt.Sprintf(`oifname "%s" ct state new,established counter accept`, ifn))
-		add("lan_return", fmt.Sprintf(`iifname "%s" oifname "%s" ct state established,related counter accept`, ifn, ifn))
+		add("lan_return", fmt.Sprintf(`iifname "%s" ct state established,related counter accept`, ifn))
 		add("vpn_nat", fmt.Sprintf(`oifname "%s" ip saddr %s ip daddr != { %s } counter masquerade`, ifn, lan, locals))
 	default:
 		return fmt.Errorf("unknown mode %q", mode)

@@ -77,6 +77,9 @@ type Config struct {
 	Router  string `json:"router"`  // upstream ISP router, e.g. 192.168.1.1
 	// Extra networks that must never enter a tunnel (besides the LAN itself).
 	LocalNets []string `json:"local_nets"`
+	// Networks behind other interfaces that use the gateway like the LAN
+	// does, e.g. remote devices on the WireGuard management network.
+	ExtraClients []ClientNet `json:"extra_clients"`
 	// Resolvers used in Direct mode (the ISP's).
 	DirectDNS []string `json:"direct_dns"`
 	// Optional DHCP service. Off: clients opt in by pointing gateway+DNS at the Pi.
@@ -101,13 +104,47 @@ func (c *Config) LAN() netip.Prefix {
 	return p
 }
 
-// Locals is the LAN plus LocalNets.
+type ClientNet struct {
+	Iface string `json:"iface"`
+	Net   string `json:"net"`
+}
+
+// Locals is the LAN plus LocalNets and the extra client networks: never tunnelled.
 func (c *Config) Locals() []string {
 	out := []string{c.LAN().String()}
-	for _, n := range c.LocalNets {
-		if n != "" && n != out[0] {
-			out = append(out, n)
+	add := func(n string) {
+		for _, x := range out {
+			if x == n {
+				return
+			}
 		}
+		out = append(out, n)
+	}
+	for _, n := range c.LocalNets {
+		if n != "" {
+			add(n)
+		}
+	}
+	for _, e := range c.ExtraClients {
+		add(e.Net)
+	}
+	return out
+}
+
+// ClientNets are the source networks the gateway serves (LAN + extra clients).
+func (c *Config) ClientNets() []string {
+	out := []string{c.LAN().String()}
+	for _, e := range c.ExtraClients {
+		out = append(out, e.Net)
+	}
+	return out
+}
+
+// ClientIfaces are the interfaces those clients arrive on.
+func (c *Config) ClientIfaces() []string {
+	out := []string{c.Iface}
+	for _, e := range c.ExtraClients {
+		out = append(out, e.Iface)
 	}
 	return out
 }
@@ -128,6 +165,11 @@ func (c *Config) validate() error {
 	for _, n := range c.LocalNets {
 		if _, err := netip.ParsePrefix(n); err != nil {
 			return fmt.Errorf("local_nets: %w", err)
+		}
+	}
+	for _, e := range c.ExtraClients {
+		if _, err := netip.ParsePrefix(e.Net); err != nil || e.Iface == "" {
+			return fmt.Errorf("extra_clients: need iface and a valid net (%q)", e.Net)
 		}
 	}
 	if len(c.DirectDNS) == 0 {

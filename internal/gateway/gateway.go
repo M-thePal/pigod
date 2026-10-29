@@ -52,6 +52,11 @@ table inet pigod {
 		flags interval
 		elements = { {{.Locals}} }
 	}
+	# Tunnel servers: kept on the ISP path for LAN clients too (SSH to the
+	# server, a client's own VPN app), the same way as Iranian destinations.
+	set endpoints {
+		type ipv4_addr
+	}
 	# IPv6 addresses the Pi itself may reach (the RePath server).
 	set repath6 {
 		type ipv6_addr
@@ -81,6 +86,7 @@ table inet pigod {
 		type filter hook prerouting priority mangle; policy accept;
 		ipsec in reqid != 0 meta mark set 0
 		iifname "{{.If}}" ip saddr {{.LAN}} ip daddr @iran meta mark set {{.IRA}}
+		iifname "{{.If}}" ip saddr {{.LAN}} ip daddr @endpoints meta mark set {{.IRA}}
 		iifname "{{.If}}" ip saddr {{.LAN}} ip daddr != @local meta mark 0 meta mark set {{.RPI}}
 	}
 
@@ -116,6 +122,7 @@ table inet pigod {
 		meta mark {{.IRA}} oifname "{{.If}}" tcp flags syn tcp option maxseg size set 1452
 		meta mark {{.IRA}} oifname "{{.If}}" ct state new,established counter accept comment "iran-direct"
 		iifname "{{.If}}" oifname "{{.If}}" ip saddr @iran ip daddr {{.LAN}} ct state established,related counter accept
+		iifname "{{.If}}" oifname "{{.If}}" ip saddr @endpoints ip daddr {{.LAN}} ct state established,related counter accept
 		ip daddr {{.LAN}} counter jump lan_return
 		iifname "{{.If}}" ip saddr {{.LAN}} ip daddr != @local counter jump lan_out
 		counter comment "dropped"
@@ -269,6 +276,9 @@ func (g *Gateway) PinEndpoint(ips ...string) error {
 		}
 		currentEndpoints = append(currentEndpoints, ip)
 	}
+	if len(ips) > 0 {
+		return nft("add element inet pigod endpoints { " + strings.Join(ips, ", ") + " }\n")
+	}
 	return nil
 }
 
@@ -278,6 +288,7 @@ func (g *Gateway) ClearEndpoint() {
 		sysx.Try("ip", "-4", "route", "del", ip+"/32", "via", g.cfg.Router, "dev", g.cfg.Iface)
 	}
 	currentEndpoints = nil
+	_ = nft("flush set inet pigod endpoints\n")
 }
 
 // RouteVia points table 220 at a tunnel device (Pi traffic only; the LAN

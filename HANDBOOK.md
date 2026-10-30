@@ -130,7 +130,7 @@ sudo pigod ctl diagnostics                    # snapshot written after failures
 journalctl -u pigod-agent -u pigod-dns -u pigod-web -u pigod-fanbot -f
 ```
 
-Logs are kept in RAM (journald volatile, 48 MB), to spare the SD card.
+Logs persist across reboots (journald, at most 48 MB) so a boot problem can be read afterwards.
 
 ## 7. Build and deploy (from the Mac)
 
@@ -152,6 +152,8 @@ The fan follows the temperature curve: on at 59 °C, off at 57 °C, full speed a
 - **WireGuard gets no replies** to handshakes (0 B received). Either UDP to Surfshark is blocked here, or the WireGuard key from papi is no longer registered with Surfshark. Generating a new key in the Surfshark account would tell which.
 - An IKEv2 endpoint can pass the isolated test and then degrade within minutes. The 30-second active probe now catches stalls, but recovery still takes about a minute.
 - Emergency Wi-Fi is not configured.
+- **HDMI output does not work** (found 2026-10-30): the EDID, the hot-plug line (flaky when the cable is moved) and the chip registers (PHY on, transmitter and video enabled) are fine, but no picture reaches a display with two cables, two TV ports and another monitor, even with output forced in firmware. It is either the connector's video pins or the output stage. The Pi is managed over SSH, the dashboard and `pi-remote` instead.
+- **If the Pi drops off the network** (2026-10-30: a loose LAN cable after a power-adapter swap): turn the modem's DHCP back on to restore the house's internet, then turn the Pi's DHCP off before handing DHCP back to it.
 - Dashboard: HTTP Basic auth on the LAN, no TLS. Never port-forward 9090.
 
 ## 9a. Remote management (pd management network)
@@ -186,6 +188,7 @@ RePath is the owner's own protocol (`~/dev/personal/RePath`). `repath/` here is 
 
 | Date | Change | Verification |
 | --- | --- | --- |
+| 2026-10-30 | Power: a weak adapter caused under-voltage (12 events in 10 min); the 33 W Xiaomi adapter shows `0x0`. A reboot left the house offline (loose LAN cable), so the modem DHCP was used for a while and DHCP was then moved back to the Pi. Journal made persistent. HDMI diagnosed as hardware. | Mac and phone leases from the Pi again, egress 150.40.117.60, Google and time.ir 200. |
 | 2026-10-30 | Fan bot keeps its mode across restarts (deploys had reset "off for 8 h" to auto twice). | Restart test: off, its end time, expiry back to auto and manual speed all restored; live bot restored "off until 10:29". |
 | 2026-10-30 | Exit through the Pi for remote WireGuard peers (`extra_clients`, hub table 199); LAN clients may now reach tunnel servers directly (`endpoints` set). | Simulated mgmt client: egress 150.40.117.60, time.ir 200; SSH from the Mac to the RePath server works. |
 | 2026-10-30 | Remote management: WireGuard hub `mgmt0` on pd-vps (10.99.0.0/24) with this Pi as 10.99.0.2; Mac/phone configs; papi setup script; SSH aliases `pd-vps`, `pi-remote`, `papi-remote`. | Pi handshake with the hub, 50 ms ping; pd-vps reaches the Pi on 22 and 9090; `ssh pi-remote` works through the jump host; chisel/ntfy/ssh on pd-vps still active. |
